@@ -37,6 +37,12 @@ Create `~/nextcall.toml` (the current working directory is also checked):
 # Settings > your calendar > Integrate calendar > Secret address in iCal format
 ical_url = "https://calendar.google.com/calendar/ical/.../basic.ics"
 
-# Optional: nicer spoken announcements via ElevenLabs text-to-speech
-eleven_labs_key = "..."
+# Optional: voice for spoken announcements. They use the local Kokoro model
+# (downloaded once, ~92 MB, to ~/Library/Caches/nextcall/), and the macOS `say`
+# command until it's ready or if it fails. British voices: bm_daniel (default),
+# bm_george, bm_lewis, bm_fable, bf_emma, bf_isabella; American: am_*, af_*.
+voice = "bm_daniel"
+
+# Optional: always use the macOS `say` command instead
+say = false
 ```

@@ -49,7 +49,8 @@ pub fn step(
 /// Sends the notification (and speech, skipped when in a call) for an alert produced by
 /// [`step`]. `minutes` is whole minutes since the event started. Not part of
 /// `step` so the decision stays pure; may block for seconds while speaking.
-pub fn fire_alert(event: &NextEvent, minutes: i64, in_call: bool, eleven_labs_key: Option<&str>) {
+/// `voice` is passed to [`say::say`] (`None` uses the macOS `say` command).
+pub fn fire_alert(event: &NextEvent, minutes: i64, in_call: bool, voice: Option<&str>) {
     info!(
         "alerting for {:?}, {minutes} minutes after start, in call: {in_call}",
         event.summary
@@ -68,7 +69,7 @@ pub fn fire_alert(event: &NextEvent, minutes: i64, in_call: bool, eleven_labs_ke
     if !in_call {
         let summary = say::tts_friendly(sayevent_summary(event));
         let message = format!(r#"Your call "{summary}" {started_description}"#);
-        if let Err(err) = say::say(&message, eleven_labs_key) {
+        if let Err(err) = say::say(&message, voice) {
             error!("speech failed: {err:#}");
         }
     }

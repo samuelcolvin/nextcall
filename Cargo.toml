@@ -5,7 +5,7 @@ edition = "2024"
 
 [dependencies]
 ical = "0.11.0"
-reqwest = { version = "0.12.23", features = ["blocking", "json"] }
+reqwest = { version = "0.12.23", features = ["blocking"] }
 serde_json = "1.0"
 chrono = "0.4"
 chrono-tz = "0.10"
@@ -15,9 +15,12 @@ serde = { version = "1.0", features = ["derive"] }
 toml = "0.8"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["fmt", "chrono"] }
-bytes = "1.10.1"
 rrule = "0.14.0"
 regex = "1"
+# Kokoro TTS: any-tts only for its pure-Rust phonemizer; inference runs on ONNX
+# Runtime (prebuilt static lib fetched at build time, so nothing to bundle)
+any-tts = { version = "0.2", default-features = false, features = ["kokoro"] }
+ort = { version = "=2.0.0-rc.11", default-features = false, features = ["std", "download-binaries", "tls-rustls"] }
 
 [build-dependencies]
 # Compiles the Objective-C helpers in src/native/ (see build.rs).

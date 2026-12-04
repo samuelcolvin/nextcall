@@ -4,20 +4,36 @@ use std::fmt;
 use std::fs;
 use std::path::PathBuf;
 
+use crate::kokoro;
+
+/// Contents of `nextcall.toml`. Unknown keys are ignored, so an old config
+/// with the retired `eleven_labs_key` still loads.
 #[derive(Debug, Deserialize, Clone)]
 pub struct Config {
-    pub eleven_labs_key: Option<String>,
     pub ical_url: String,
+    /// Kokoro voice for announcements, e.g. "bm_george"; defaults to
+    /// [`kokoro::DEFAULT_VOICE`].
+    pub voice: Option<String>,
+    /// Force the macOS `say` command instead of Kokoro.
+    #[serde(default)]
+    pub say: bool,
 }
 
-/// Log-safe rendering: the API key is truncated to its first 5 characters so
-/// pasting a log never leaks the full secret. Prefer this over `Debug` in logs.
+impl Config {
+    /// The Kokoro voice to speak with, or `None` to use the `say` command.
+    pub fn speech_voice(&self) -> Option<&str> {
+        (!self.say).then(|| self.voice.as_deref().unwrap_or(kokoro::DEFAULT_VOICE))
+    }
+}
+
+/// Log rendering. The calendar URL is a secret address, so only its host is shown.
 impl fmt::Display for Config {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "ical_url: {}, eleven_labs_key: ", self.ical_url)?;
-        match &self.eleven_labs_key {
-            Some(key) => write!(f, "{}…", key.chars().take(5).collect::<String>()),
-            None => write!(f, "unset"),
+        let host = self.ical_url.split('/').nth(2).unwrap_or("?");
+        write!(f, "ical_url: https://{host}/…, voice: ")?;
+        match self.speech_voice() {
+            Some(voice) => write!(f, "{voice}"),
+            None => write!(f, "macOS say"),
         }
     }
 }

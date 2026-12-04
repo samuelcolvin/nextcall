@@ -43,7 +43,8 @@ The app requires a `nextcall.toml` configuration file, which should be placed ei
 Configuration format:
 ```toml
 ical_url = "https://your-calendar-ics-url"
-eleven_labs_key = "your-api-key"  # Optional, for TTS via ElevenLabs
+voice = "bm_daniel"  # Optional Kokoro voice, this is the default
+say = false          # Optional, true forces the macOS `say` command
 ```
 
 ## Building and Check
@@ -100,10 +101,10 @@ macOS UserNotifications framework integration in Objective-C:
 - Any capture counts (e.g. dictation apps), not just call apps
 - Prevents nags and speech from interrupting a call the user has already joined
 
-### Text-to-Speech (`src/say.rs`)
-`tts_friendly` rewrites calendar shorthand in the spoken summary so TTS pronounces it sensibly ("1:1" → "1 to 1", "<>" / name slashes → "and", "w/" → "with", "|" → a pause); notifications and the tray keep the literal title. Dual implementation:
-- ElevenLabs API (if `eleven_labs_key` is configured) - uses `rodio` for audio playback
-- macOS built-in `say` command with "Moira" voice as fallback
+### Text-to-Speech (`src/say.rs` + `src/kokoro.rs`)
+`tts_friendly` rewrites calendar shorthand in the spoken summary so TTS pronounces it sensibly ("1:1" → "1 to 1", "<>" / name slashes → "and", "w/" → "with", "|" → a pause) and respells names Kokoro mispronounces ("Logfire" → "log fire", "Pydantic" → "pie dantic"); notifications and the tray keep the literal title. Dual implementation:
+- Kokoro-82M (default; `kokoro.rs`): the int8 ONNX export (`model_quantized.onnx`, 92 MB) run on ONNX Runtime via `ort`, with `any-tts` used only for its pure-Rust phonemizer. The model and voice pack are downloaded anonymously from a pinned Hugging Face revision to `~/Library/Caches/nextcall/kokoro/` by `kokoro::prefetch` (spawned at startup, retried when an alert finds them missing). The model is loaded per utterance (~0.2s) and dropped after, so its ~300 MB is only held while speaking; the phonemizer's dictionaries (~130 MB) stay resident after first use. Samples play through `rodio`
+- macOS built-in `say` command (system default voice): used when `say = true`, and as the fallback whenever Kokoro fails — including before the model has finished downloading
 - Both paths block until playback ends, polling `activity::in_call()` every 500ms and cutting the announcement short as soon as it becomes active — so a long title never talks over the call the user just joined
 - Speech is skipped, or cut short by the same poll, while the system is asleep (`power::asleep()`) — macOS runs the process during dark wakes (Power Nap) with the lid closed, which would otherwise announce calls to an empty room or leave playback paused to resume hours later
 
@@ -114,7 +115,7 @@ macOS UserNotifications framework integration in Objective-C:
 An AppKit `NSStatusItem` whose title is the countdown text — the only images are template glyphs: the stopwatch-lens logo while idle (the "..." title, loaded from `tray-icon.png` in Resources), the SF Symbol bell while dismissed, and a warning triangle while calendar fetches fail (armed via `tray_set_warning` each fetch cycle, self-clearing on recovery; fetch errors go to the log, not a notification). A single `render()` derives the display (title, bell icon, Dismiss/Revert item title) from the last title and the dismiss toggle, which the tray owns; `tray_set_dismiss_target`/`tray_dismissed_ts` are the atomics Rust arms/polls each tick. `tray_set_title`/`tray_set_status`/`tray_set_log_path` are thread-safe (dispatch to the main queue); `tray_run` runs the `NSApplication` event loop on the main thread and never returns. The menu's "Check audio" item is the one path from ObjC back into Rust: `tray_set_check_audio` registers a C function pointer (`main::check_audio`) that the tray runs on a background queue; it speaks a test phrase via `say::say` and logs/notifies on failure.
 
 ### Build Configuration (`build.rs`)
-Compiles `src/native/*.m` with the `cc` crate (ARC enabled) and links the required frameworks: Foundation, AppKit, UserNotifications, CoreMediaIO, CoreAudio. Every `.m` file must be listed explicitly in `build.rs`.
+Compiles `src/native/*.m` with the `cc` crate (ARC enabled) and links the required frameworks: Foundation, AppKit, UserNotifications, CoreMediaIO, CoreAudio. Every `.m` file must be listed explicitly in `build.rs`. ONNX Runtime is linked statically: `ort`'s `download-binaries` feature fetches a prebuilt static library at build time, so nothing extra goes in the `.app`.
 
 ### Icons (`assets/`)
 `logo.svg` is the monotone stopwatch-lens logo (black); `logo-white.svg` is the same glyph in white, used as the README's dark-mode `<picture>` source; `appicon.svg` is the glyph in white on a dark plate. `assets/make-icons.sh` regenerates the checked-in artifacts (`AppIcon.icns`, `tray-icon.png`) with `sips` + `iconutil` — rerun it whenever the SVGs change. `build.sh` copies the artifacts into `Contents/Resources`.
@@ -123,7 +124,7 @@ Compiles `src/native/*.m` with the `cc` crate (ARC enabled) and links the requir
 
 - **macOS only**: This application uses macOS-specific frameworks (UserNotifications, CoreMediaIO, CoreAudio)
 - Requires macOS notification permissions to function properly
-- Uses native `say` command for text-to-speech fallback
+- Uses native `say` command for text-to-speech fallback (and when `say = true`)
 - Edition 2024 is specified in Cargo.toml (note: this may require a recent Rust version)
 
 ## Development Patterns

@@ -1,15 +1,14 @@
 use anyhow::Result as AnyhowResult;
-use bytes::Bytes;
 use regex::Regex;
-use rodio::OutputStreamBuilder;
-use std::io::{BufReader, Cursor};
+use rodio::buffer::SamplesBuffer;
+use rodio::{OutputStreamBuilder, Sink};
 use std::process::Command;
 use std::sync::LazyLock;
 use std::thread;
 use std::time::Duration;
 use tracing::{error, info};
 
-use crate::{activity, power};
+use crate::{activity, kokoro, power};
 
 /// How often playback checks call activity so an announcement is cut short the
 /// moment the user joins the call — long titles must not talk over a live
@@ -26,7 +25,7 @@ fn should_stop() -> bool {
 /// Rewrite rules making calendar-title shorthand pronounceable, applied in
 /// order (`w/` must precede the bare-slash rule). Spoken text only — the
 /// notification and tray keep the literal title.
-static TTS_RULES: LazyLock<[(Regex, &'static str); 7]> = LazyLock::new(|| {
+static TTS_RULES: LazyLock<[(Regex, &'static str); 9]> = LazyLock::new(|| {
     [
         // strip quotes: the spoken message wraps the summary in its own
         (Regex::new(r#"["“”]"#).unwrap(), ""),
@@ -44,10 +43,13 @@ static TTS_RULES: LazyLock<[(Regex, &'static str); 7]> = LazyLock::new(|| {
         (Regex::new(r"(?i)([a-z)])\s*//?\s*([a-z(])").unwrap(), "$1 and $2"),
         // "Sync | Monthly" -> a comma pause
         (Regex::new(r"\s*\|\s*").unwrap(), ", "),
+        // names Kokoro mispronounces, respelled by ear
+        (Regex::new(r"(?i)\blogfire\b").unwrap(), "log fire"),
+        (Regex::new(r"(?i)\bpydantic\b").unwrap(), "pie dantic"),
     ]
 });
 
-/// Rewrites an event summary so ElevenLabs (and `say`) pronounce common
+/// Rewrites an event summary so Kokoro (and `say`) pronounce common
 /// calendar shorthand sensibly, e.g. "Alice/Bob 1:1" -> "Alice and Bob
 /// 1 to 1". See [`TTS_RULES`] for the full list.
 pub fn tts_friendly(summary: &str) -> String {
@@ -60,45 +62,45 @@ pub fn tts_friendly(summary: &str) -> String {
     text
 }
 
-/// Speaks `text`, via ElevenLabs when a key is configured, else the macOS
-/// `say` command. Blocks until playback finishes — or is cut short because the
-/// camera or mic came on (the user joined the call) or the system went to
-/// sleep. Does nothing while the system is asleep (e.g. a Power Nap dark wake).
-pub fn say(text: &str, eleven_labs_key: Option<&str>) -> AnyhowResult<()> {
+/// Speaks `text` with the Kokoro `voice` (see [`kokoro`]), or the macOS `say`
+/// command when `voice` is `None` or local synthesis fails. Blocks until
+/// playback finishes — or is cut short because the camera or mic came on (the
+/// user joined the call) or the system went to sleep. Does nothing while the
+/// system is asleep (e.g. a Power Nap dark wake).
+pub fn say(text: &str, voice: Option<&str>) -> AnyhowResult<()> {
     if power::asleep() {
         info!("system asleep, skipping speech");
         return Ok(());
     }
-    if let Some(api_key) = eleven_labs_key {
-        say_eleven_labs(text, api_key)
-    } else {
-        say_builtin(text)
+    match voice {
+        Some(voice) => say_kokoro(text, voice),
+        None => say_builtin(text),
     }
 }
 
-/// ElevenLabs TTS played through rodio; falls back to [`say_builtin`] if the
-/// API request fails. Playback stops early once [`should_stop`] says so.
-fn say_eleven_labs(text: &str, api_key: &str) -> AnyhowResult<()> {
-    // Generate MP3 using ElevenLabs API
-    let audio_bytes = match eleven_labs_request(text, api_key) {
-        Ok(bytes) => bytes,
+/// Kokoro TTS played through rodio; falls back to [`say_builtin`] if synthesis
+/// fails (including before the model has downloaded). Playback stops early
+/// once [`should_stop`] says so.
+fn say_kokoro(text: &str, voice: &str) -> AnyhowResult<()> {
+    let samples = match kokoro::synthesize(text, voice) {
+        Ok(samples) => samples,
         Err(err) => {
-            error!("ElevenLabs API request failed, falling back to built-in: {}", err);
+            error!("Kokoro TTS failed, falling back to built-in: {err:#}");
             return say_builtin(text);
         }
     };
+    // synthesis takes a second or two: the user may have joined meanwhile
+    if should_stop() {
+        return Ok(());
+    }
 
-    // Create output stream
     let mut stream_handle = OutputStreamBuilder::open_default_stream()?;
     stream_handle.log_on_drop(false);
-
-    // Use the audio bytes directly from memory via Cursor
-    let cursor = Cursor::new(audio_bytes);
-    let source = BufReader::new(cursor);
+    let sink = Sink::connect_new(stream_handle.mixer());
+    sink.append(SamplesBuffer::new(1, kokoro::SAMPLE_RATE, samples));
 
     // Play the audio, cutting it short if the user joins the call or the
-    // system sleeps (checked first too: the request can take seconds).
-    let sink = rodio::play(stream_handle.mixer(), source)?;
+    // system sleeps.
     while !sink.empty() {
         if should_stop() {
             sink.stop();
@@ -125,30 +127,6 @@ fn say_builtin(text: &str) -> AnyhowResult<()> {
     Ok(())
 }
 
-// male britsh
-const VOICE_ID: &str = "JBFqnCBsd6RMkjVDRZzb";
-
-fn eleven_labs_request(text: &str, api_key: &str) -> AnyhowResult<Bytes> {
-    let client = reqwest::blocking::Client::builder()
-        .timeout(Duration::from_secs(10))
-        .build()?;
-    let url = format!("https://api.elevenlabs.io/v1/text-to-speech/{VOICE_ID}?output_format=mp3_44100_128");
-    let response = client
-        .post(&url)
-        .header("xi-api-key", api_key)
-        .header("Content-Type", "application/json")
-        .json(&serde_json::json!({
-            "text": text,
-            "model_id": "eleven_multilingual_v2"
-        }))
-        .send()?;
-
-    if !response.status().is_success() {
-        return Err(anyhow::anyhow!("Unexpected status code: {}", response.status()));
-    }
-    Ok(response.bytes()?)
-}
-
 #[cfg(test)]
 mod tests {
     use super::tts_friendly;
@@ -172,6 +150,11 @@ mod tests {
         assert_eq!(tts_friendly("(F2F) / Acme"), "(F2F) and Acme");
         // pipe becomes a pause
         assert_eq!(tts_friendly("Zoom: Acme Sync | Monthly"), "Zoom: Acme Sync, Monthly");
+        // respelled names, any case, whole words only
+        assert_eq!(tts_friendly("Logfire roadmap"), "log fire roadmap");
+        assert_eq!(tts_friendly("Acme <> PYDANTIC AI"), "Acme and pie dantic AI");
+        assert_eq!(tts_friendly("pydantic-ai sync"), "pie dantic-ai sync");
+        assert_eq!(tts_friendly("Logfires"), "Logfires");
         // straight and curly quotes are stripped (the message adds its own)
         assert_eq!(
             tts_friendly(r#"“Vibes” review with "the team""#),

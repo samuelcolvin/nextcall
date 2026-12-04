@@ -1,6 +1,7 @@
 mod activity;
 mod config;
 mod ical;
+mod kokoro;
 mod logic;
 mod notifications;
 mod power;
@@ -100,9 +101,14 @@ fn main() {
 
     info!("Configuration loaded: {config}");
 
-    // the menu's "Check audio" item needs the key too; the callback is a plain
-    // C fn so it reads it from a static rather than a closure
-    let _ = ELEVEN_LABS_KEY.set(config.eleven_labs_key.clone());
+    // download the Kokoro model in the background so the first alert can use
+    // it (until then speech falls back to `say`)
+    if let Some(voice) = config.speech_voice() {
+        kokoro::prefetch(voice);
+    }
+    // the menu's "Check audio" item needs the voice too; the callback is a
+    // plain C fn so it reads it from a static rather than a closure
+    let _ = VOICE.set(config.speech_voice().map(str::to_owned));
     tray::set_check_audio(check_audio);
 
     // Calendar polling and alerting run off the main thread so the AppKit run
@@ -117,16 +123,17 @@ fn main() {
     tray::run()
 }
 
-/// The configured ElevenLabs key, stashed for [`check_audio`], which has no
-/// closure context because it's handed to the tray as a C function pointer.
-static ELEVEN_LABS_KEY: OnceLock<Option<String>> = OnceLock::new();
+/// The configured Kokoro voice (`None`: macOS `say`), stashed for
+/// [`check_audio`], which has no closure context because it's handed to the
+/// tray as a C function pointer.
+static VOICE: OnceLock<Option<String>> = OnceLock::new();
 
 /// Set while an audio check is speaking, so repeat clicks on "Check audio"
 /// don't stack overlapping announcements.
 static AUDIO_CHECK_RUNNING: AtomicBool = AtomicBool::new(false);
 
 /// The menu's "Check audio" action: speaks a test phrase via the same path
-/// alerts use (ElevenLabs or `say`), logging the outcome and raising a
+/// alerts use (Kokoro or `say`), logging the outcome and raising a
 /// notification on failure. Runs on a tray background queue, so blocking is
 /// fine; catches panics since unwinding across the C boundary would abort.
 extern "C" fn check_audio() {
@@ -134,9 +141,9 @@ extern "C" fn check_audio() {
         info!("audio check already running, ignoring");
         return;
     }
-    let key = ELEVEN_LABS_KEY.get().and_then(Option::as_deref);
+    let voice = VOICE.get().and_then(Option::as_deref);
     info!("audio check: speaking test phrase, in call: {}", activity::in_call());
-    let result = std::panic::catch_unwind(|| say::say("This is Nextcall, audio is working", key));
+    let result = std::panic::catch_unwind(|| say::say("This is Nextcall, audio is working", voice));
     match result {
         Ok(Ok(())) => info!("audio check: finished"),
         Ok(Err(err)) => {
@@ -158,7 +165,7 @@ const FETCH_LEAD: TimeDelta = TimeDelta::seconds(20);
 /// applies the side effects, and sleeps. The only state: the feed's cache,
 /// the previous tick's timestamp (alerts exactly-once) and a log-only var.
 fn background(config: config::Config) -> AnyhowResult<()> {
-    let mut feed = ical::CalendarFeed::new(config.ical_url);
+    let mut feed = ical::CalendarFeed::new(config.ical_url.clone());
     let mut prev_tick = Utc::now();
     let mut scheduled = Utc::now();
     // Previous tick's dismissal, kept only to log transitions.
@@ -196,7 +203,7 @@ fn background(config: config::Config) -> AnyhowResult<()> {
         // (0 disables it: no upcoming call) and expire a stale dismissal
         tray::set_dismiss_target(cal.next_call.as_ref().map_or(0, |e| e.start_time.timestamp()));
         if let Some((event, minutes)) = step.alert {
-            logic::fire_alert(&event, minutes, in_call, config.eleven_labs_key.as_deref());
+            logic::fire_alert(&event, minutes, in_call, config.speech_voice());
         }
 
         prev_tick = now;
