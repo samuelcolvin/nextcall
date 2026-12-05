@@ -37,11 +37,12 @@ Create `~/nextcall.toml` (the current working directory is also checked):
 # Settings > your calendar > Integrate calendar > Secret address in iCal format
 ical_url = "https://calendar.google.com/calendar/ical/.../basic.ics"
 
-# Optional: voice for spoken announcements. They use the local Kokoro model
-# (downloaded once, ~92 MB, to ~/Library/Caches/nextcall/), and the macOS `say`
-# command until it's ready or if it fails. British voices: bm_daniel (default),
-# bm_george, bm_lewis, bm_fable, bf_emma, bf_isabella; American: am_*, af_*.
-voice = "bm_daniel"
+# Optional: voice for spoken announcements. They use Gradium's local Phonon 31m
+# model (downloaded once, ~65 MB, to ~/Library/Caches/nextcall/), and the macOS
+# `say` command until it's ready or if it fails. Any voice from Gradium's
+# catalog works, e.g. Freya (default, young British), Bryony, Zoey; the full
+# list, with descriptions, is in src/voices.jsonl.
+voice = "Freya"
 
 # Optional: always use the macOS `say` command instead
 say = false

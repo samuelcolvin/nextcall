@@ -4,25 +4,25 @@ use std::fmt;
 use std::fs;
 use std::path::PathBuf;
 
-use crate::kokoro;
+use crate::phonon;
 
 /// Contents of `nextcall.toml`. Unknown keys are ignored, so an old config
 /// with the retired `eleven_labs_key` still loads.
 #[derive(Debug, Deserialize, Clone)]
 pub struct Config {
     pub ical_url: String,
-    /// Kokoro voice for announcements, e.g. "bm_george"; defaults to
-    /// [`kokoro::DEFAULT_VOICE`].
+    /// Phonon voice for announcements (a catalog name, e.g. "Bryony"); defaults to
+    /// [`phonon::DEFAULT_VOICE`].
     pub voice: Option<String>,
-    /// Force the macOS `say` command instead of Kokoro.
+    /// Force the macOS `say` command instead of Phonon.
     #[serde(default)]
     pub say: bool,
 }
 
 impl Config {
-    /// The Kokoro voice to speak with, or `None` to use the `say` command.
+    /// The Phonon voice to speak with, or `None` to use the `say` command.
     pub fn speech_voice(&self) -> Option<&str> {
-        (!self.say).then(|| self.voice.as_deref().unwrap_or(kokoro::DEFAULT_VOICE))
+        (!self.say).then(|| self.voice.as_deref().unwrap_or(phonon::DEFAULT_VOICE))
     }
 }
 

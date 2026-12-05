@@ -17,10 +17,10 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["fmt", "chrono"] }
 rrule = "0.14.0"
 regex = "1"
-# Kokoro TTS: any-tts only for its pure-Rust phonemizer; inference runs on ONNX
-# Runtime (prebuilt static lib fetched at build time, so nothing to bundle)
-any-tts = { version = "0.2", default-features = false, features = ["kokoro"] }
-ort = { version = "=2.0.0-rc.11", default-features = false, features = ["std", "download-binaries", "tls-rustls"] }
+# Phonon 31m TTS on Gradium's pure-Rust runtime (nothing native to bundle)
+ptts = { version = "0.8.1", features = ["hf"] }
+# SHA-256 checks on model downloads
+sha2 = "0.10"
 
 [build-dependencies]
 # Compiles the Objective-C helpers in src/native/ (see build.rs).

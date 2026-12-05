@@ -1,9 +1,9 @@
 mod activity;
 mod config;
 mod ical;
-mod kokoro;
 mod logic;
 mod notifications;
+mod phonon;
 mod power;
 mod say;
 mod tray;
@@ -101,10 +101,10 @@ fn main() {
 
     info!("Configuration loaded: {config}");
 
-    // download the Kokoro model in the background so the first alert can use
+    // download the Phonon model in the background so the first alert can use
     // it (until then speech falls back to `say`)
     if let Some(voice) = config.speech_voice() {
-        kokoro::prefetch(voice);
+        phonon::prefetch(voice);
     }
     // the menu's "Check audio" item needs the voice too; the callback is a
     // plain C fn so it reads it from a static rather than a closure
@@ -123,7 +123,7 @@ fn main() {
     tray::run()
 }
 
-/// The configured Kokoro voice (`None`: macOS `say`), stashed for
+/// The configured Phonon voice (`None`: macOS `say`), stashed for
 /// [`check_audio`], which has no closure context because it's handed to the
 /// tray as a C function pointer.
 static VOICE: OnceLock<Option<String>> = OnceLock::new();
@@ -133,7 +133,7 @@ static VOICE: OnceLock<Option<String>> = OnceLock::new();
 static AUDIO_CHECK_RUNNING: AtomicBool = AtomicBool::new(false);
 
 /// The menu's "Check audio" action: speaks a test phrase via the same path
-/// alerts use (Kokoro or `say`), logging the outcome and raising a
+/// alerts use (Phonon or `say`), logging the outcome and raising a
 /// notification on failure. Runs on a tray background queue, so blocking is
 /// fine; catches panics since unwinding across the C boundary would abort.
 extern "C" fn check_audio() {
@@ -143,7 +143,8 @@ extern "C" fn check_audio() {
     }
     let voice = VOICE.get().and_then(Option::as_deref);
     info!("audio check: speaking test phrase, in call: {}", activity::in_call());
-    let result = std::panic::catch_unwind(|| say::say("This is Nextcall, audio is working", voice));
+    let phrase = audio_check_phrase(voice);
+    let result = std::panic::catch_unwind(|| say::say(&phrase, voice));
     match result {
         Ok(Ok(())) => info!("audio check: finished"),
         Ok(Err(err)) => {
@@ -153,6 +154,19 @@ extern "C" fn check_audio() {
         Err(_) => error!("audio check panicked"),
     }
     AUDIO_CHECK_RUNNING.store(false, Ordering::SeqCst);
+}
+
+/// The audio check's test phrase, naming the engine that will speak it, so the
+/// user can tell Phonon from the `say` fallback (e.g. while still downloading).
+/// "Next-call" is hyphenated so both engines say it as two words.
+fn audio_check_phrase(voice: Option<&str>) -> String {
+    match voice {
+        Some(voice) => match phonon::ready_voice(voice) {
+            Some(name) => format!("This is Next-call, using the Phonon model with the {name} voice."),
+            None => format!("This is Next-call, using the macOS say command, as the Phonon {voice} voice isn't ready."),
+        },
+        None => "This is Next-call, using the macOS say command.".to_owned(),
+    }
 }
 
 /// How long before each scheduled tick the calendar is fetched, so network

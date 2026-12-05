@@ -8,7 +8,7 @@ use std::thread;
 use std::time::Duration;
 use tracing::{error, info};
 
-use crate::{activity, kokoro, power};
+use crate::{activity, phonon, power};
 
 /// How often playback checks call activity so an announcement is cut short the
 /// moment the user joins the call — long titles must not talk over a live
@@ -43,13 +43,13 @@ static TTS_RULES: LazyLock<[(Regex, &'static str); 9]> = LazyLock::new(|| {
         (Regex::new(r"(?i)([a-z)])\s*//?\s*([a-z(])").unwrap(), "$1 and $2"),
         // "Sync | Monthly" -> a comma pause
         (Regex::new(r"\s*\|\s*").unwrap(), ", "),
-        // names Kokoro mispronounces, respelled by ear
+        // names TTS voices mispronounce, respelled by ear (originally for Kokoro)
         (Regex::new(r"(?i)\blogfire\b").unwrap(), "log fire"),
         (Regex::new(r"(?i)\bpydantic\b").unwrap(), "pie dantic"),
     ]
 });
 
-/// Rewrites an event summary so Kokoro (and `say`) pronounce common
+/// Rewrites an event summary so Phonon (and `say`) pronounce common
 /// calendar shorthand sensibly, e.g. "Alice/Bob 1:1" -> "Alice and Bob
 /// 1 to 1". See [`TTS_RULES`] for the full list.
 pub fn tts_friendly(summary: &str) -> String {
@@ -62,7 +62,7 @@ pub fn tts_friendly(summary: &str) -> String {
     text
 }
 
-/// Speaks `text` with the Kokoro `voice` (see [`kokoro`]), or the macOS `say`
+/// Speaks `text` with the Phonon `voice` (see [`phonon`]), or the macOS `say`
 /// command when `voice` is `None` or local synthesis fails. Blocks until
 /// playback finishes — or is cut short because the camera or mic came on (the
 /// user joined the call) or the system went to sleep. Does nothing while the
@@ -73,23 +73,23 @@ pub fn say(text: &str, voice: Option<&str>) -> AnyhowResult<()> {
         return Ok(());
     }
     match voice {
-        Some(voice) => say_kokoro(text, voice),
+        Some(voice) => say_phonon(text, voice),
         None => say_builtin(text),
     }
 }
 
-/// Kokoro TTS played through rodio; falls back to [`say_builtin`] if synthesis
+/// Phonon TTS played through rodio; falls back to [`say_builtin`] if synthesis
 /// fails (including before the model has downloaded). Playback stops early
 /// once [`should_stop`] says so.
-fn say_kokoro(text: &str, voice: &str) -> AnyhowResult<()> {
-    let samples = match kokoro::synthesize(text, voice) {
+fn say_phonon(text: &str, voice: &str) -> AnyhowResult<()> {
+    let samples = match phonon::synthesize(text, voice) {
         Ok(samples) => samples,
         Err(err) => {
-            error!("Kokoro TTS failed, falling back to built-in: {err:#}");
+            error!("Phonon TTS failed, falling back to built-in: {err:#}");
             return say_builtin(text);
         }
     };
-    // synthesis takes a second or two: the user may have joined meanwhile
+    // synthesis takes up to a second: the user may have joined meanwhile
     if should_stop() {
         return Ok(());
     }
@@ -97,7 +97,7 @@ fn say_kokoro(text: &str, voice: &str) -> AnyhowResult<()> {
     let mut stream_handle = OutputStreamBuilder::open_default_stream()?;
     stream_handle.log_on_drop(false);
     let sink = Sink::connect_new(stream_handle.mixer());
-    sink.append(SamplesBuffer::new(1, kokoro::SAMPLE_RATE, samples));
+    sink.append(SamplesBuffer::new(1, phonon::SAMPLE_RATE, samples));
 
     // Play the audio, cutting it short if the user joins the call or the
     // system sleeps.
