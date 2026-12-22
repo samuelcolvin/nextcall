@@ -295,7 +295,9 @@ fn summarise(
 ) -> AnyhowResult<Summary> {
     let me = config.my_label();
     let mut people = vec![me.to_owned()];
-    for name in transcript.participants.iter().chain(&meta.attendees) {
+    // the calendar's spelling of the user's name mustn't look like someone else
+    let invited = crate::speakers::without_me(&meta.attendees, me).unwrap_or_else(|| meta.attendees.iter().collect());
+    for name in transcript.participants.iter().chain(invited) {
         if !people.iter().any(|known| crate::speakers::same_name(known, name)) {
             people.push(name.clone());
         }

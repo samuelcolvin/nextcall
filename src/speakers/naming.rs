@@ -150,6 +150,31 @@ pub fn same_name(a: &str, b: &str) -> bool {
     normalise(a) == normalise(b)
 }
 
+/// Everyone in a calendar's list of names except the user, or `None` if it isn't
+/// clear which one is the user. Calendars often only know a first name, so "Ana"
+/// counts as "Ana Ruiz" if nobody else in the list fits.
+pub fn without_me<'a>(names: &'a [String], my_name: &str) -> Option<Vec<&'a String>> {
+    let mine = normalise(my_name);
+    let my_words: BTreeSet<&str> = mine.split(' ').collect();
+    let partly_me = |name: &String| {
+        let name = normalise(name);
+        let words: BTreeSet<&str> = name.split(' ').collect();
+        words.is_subset(&my_words) || my_words.is_subset(&words)
+    };
+    let me = names.iter().position(|name| same_name(name, my_name)).or_else(|| {
+        let mut matches = (0..names.len()).filter(|i| partly_me(&names[*i]));
+        matches.next().filter(|_| matches.next().is_none())
+    })?;
+    Some(
+        names
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| *i != me)
+            .map(|(_, name)| name)
+            .collect(),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::App;
@@ -238,6 +263,21 @@ mod tests {
             reading.as_mut().unwrap().muted = Some(true);
         }
         assert_eq!(stuck.muted(), [(0.0, 2.75)]);
+    }
+
+    #[test]
+    fn finding_me() {
+        let others = |names: &[&str], me: &str| {
+            let names: Vec<String> = names.iter().map(|&n| n.to_owned()).collect();
+            without_me(&names, me).map(|others| others.into_iter().cloned().collect::<Vec<_>>())
+        };
+        assert_eq!(others(&["Tom", "Ana"], "Ana Ruiz").unwrap(), ["Tom"]);
+        assert_eq!(others(&["Tom", "Ana Ruiz"], "Ana").unwrap(), ["Tom"]);
+        // the full name wins over a first name
+        assert_eq!(others(&["Ana", "Ana Ruiz"], "Ana Ruiz").unwrap(), ["Ana"]);
+        // either could be the user, or neither
+        assert_eq!(others(&["Ana Wong", "Ana Reed"], "Ana"), None);
+        assert_eq!(others(&["Tom", "Ana Wong"], "Ana Ruiz"), None);
     }
 
     #[test]

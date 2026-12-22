@@ -269,12 +269,9 @@ fn name_voices(
     let turns: Vec<(&str, f64, f64)> = theirs.iter().map(|(t, _)| (t.voice.as_str(), t.start, t.end)).collect();
     let named = timeline.name_voices(&turns);
     // only trusted when the app showed nobody, as it knows who really came
-    let others: Vec<&String> = invited
-        .iter()
-        .filter(|name| my_name.is_some_and(|me| !crate::speakers::same_name(me, name)))
-        .collect();
-    let only_invited = match others.as_slice() {
-        [only] if invited.len() == 2 && timeline.others().is_empty() => Some((*only).clone()),
+    let others = my_name.and_then(|me| crate::speakers::without_me(invited, me));
+    let only_invited = match others.as_deref() {
+        Some([only]) if timeline.others().is_empty() => Some((*only).clone()),
         _ => None,
     };
     let mut labels = BTreeMap::new();
@@ -402,6 +399,10 @@ mod tests {
             "Ana Ruiz"
         );
         assert_eq!(name_voices(&empty, &theirs, &invited, None)["s1"], "Unknown 2");
+        // calendars may only have first names; a voice split in two is still one person
+        let invited = ["Ana".to_owned(), "Priya".to_owned()];
+        let labels = name_voices(&empty, &theirs, &invited, Some("Priya Shah"));
+        assert_eq!((labels["s1"].as_str(), labels["s2"].as_str()), ("Ana", "Ana"));
     }
 
     #[test]

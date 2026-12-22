@@ -19,7 +19,7 @@ use std::fmt;
 
 use crate::config::SpeakersConfig;
 pub use log::{WindowLog, read_log};
-pub use naming::{Timeline, same_name};
+pub use naming::{Timeline, same_name, without_me};
 
 unsafe extern "C" {
     fn accessibility_allowed() -> bool;
