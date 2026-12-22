@@ -148,6 +148,9 @@ impl Program {
             // the rest of Slack's window is people's messages, which must not
             // end up in the window log
             windows.retain_mut(slack::keep_huddle);
+        } else if self.app.is_none() {
+            // nor must the titles of the browser's other tabs
+            windows.retain_mut(keep_call_pages);
         }
         Some(windows)
     }
@@ -171,6 +174,34 @@ impl Program {
             }
         }
     }
+}
+
+/// Where browser calls happen.
+const CALL_SITES: [&str; 4] = [
+    "https://meet.google.com/",
+    "https://teams.microsoft.com/",
+    "https://teams.live.com/",
+    "https://teams.cloud.microsoft/",
+];
+
+/// Cuts a browser window down to its pages from a call site, dropping the tabs,
+/// address bar and extensions. False if it has none.
+fn keep_call_pages(window: &mut AxNode) -> bool {
+    /// Moves the outermost call pages out of `nodes` into `pages`.
+    fn collect(nodes: Vec<AxNode>, pages: &mut Vec<AxNode>) {
+        for node in nodes {
+            let url = node.url.as_deref().unwrap_or_default();
+            if CALL_SITES.iter().any(|site| url.starts_with(site)) {
+                pages.push(node);
+            } else {
+                collect(node.children, pages);
+            }
+        }
+    }
+    let mut pages = Vec::new();
+    collect(std::mem::take(&mut window.children), &mut pages);
+    window.children = pages;
+    !window.children.is_empty()
 }
 
 /// One element of a window, with the short keys `callwindow.m` writes.
@@ -343,6 +374,7 @@ mod testing {
 
 #[cfg(test)]
 mod tests {
+    use super::testing::node;
     use super::*;
 
     /// Helpers map to their app, but an unrelated app with a similar ID doesn't.
@@ -357,5 +389,21 @@ mod tests {
         );
         assert_eq!(found("com.google.ChromeOther"), None);
         assert_eq!(found("com.example.dictation"), None);
+    }
+
+    /// Only the call's page is kept, and reads the same as before.
+    #[test]
+    fn other_tabs_are_dropped() {
+        let page = node("AXWebArea", "", vec![node("AXButton", "Leave call", vec![])])
+            .url("https://meet.google.com/abc-defg-hij");
+        let mail = node("AXWebArea", "", vec![]).url("https://mail.example.com/");
+        let tab = node("AXRadioButton", "Secret plan", vec![]);
+        let mut window = node("AXWindow", "", vec![tab, mail.clone().nested(2), page.nested(3)]);
+        let before = meet::read(std::slice::from_ref(&window), &[]);
+        assert!(before.as_ref().unwrap().in_call);
+        assert!(keep_call_pages(&mut window));
+        assert!(!format!("{window:?}").contains("Secret"));
+        assert_eq!(meet::read(&[window], &[]), before);
+        assert!(!keep_call_pages(&mut node("AXWindow", "", vec![mail])));
     }
 }

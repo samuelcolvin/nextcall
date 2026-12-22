@@ -64,6 +64,17 @@ impl Timeline {
         spans
     }
 
+    /// When the window showed that the user had left for good, in seconds. `None`
+    /// if it only stopped being readable, as the call may have gone on.
+    pub fn left(&self) -> Option<f64> {
+        let last = self
+            .readings
+            .iter()
+            .rposition(|(_, r)| r.as_ref().is_some_and(|r| r.in_call))?;
+        let (time, reading) = self.readings.get(last + 1)?;
+        reading.is_some().then_some(*time)
+    }
+
     /// Names for voices, given each voice's turns as (voice, start, end). Voices
     /// without a clear match are left out.
     pub fn name_voices<'a>(&self, turns: &[(&'a str, f64, f64)]) -> BTreeMap<&'a str, String> {
@@ -263,6 +274,19 @@ mod tests {
             reading.as_mut().unwrap().muted = Some(true);
         }
         assert_eq!(stuck.muted(), [(0.0, 2.75)]);
+    }
+
+    #[test]
+    fn leaving() {
+        let mut call = timeline(2, &PEOPLE, |_| vec![]);
+        assert_eq!(call.left(), None);
+        call.readings.push((2.0, None));
+        assert_eq!(call.left(), None);
+        // back again, then the page says the call is over
+        call.readings.extend(timeline(1, &PEOPLE, |_| vec![]).readings);
+        call.readings.push((3.0, Some(Reading::new(App::Meet))));
+        call.readings.push((3.25, None));
+        assert_eq!(call.left(), Some(3.0));
     }
 
     #[test]

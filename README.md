@@ -109,7 +109,7 @@ class of the speaking person's tile and add it to the config:
 
 ```toml
 [speakers]
-meet_speaking_classes = ["v5h6Xc", "kssMZb"]
+meet_speaking_classes = ["v5h6Xc"]
 ```
 
 Recordings are in `~/Library/Application Support/nextcall/recordings/`. To process one again and print the result

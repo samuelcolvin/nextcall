@@ -81,13 +81,18 @@ pub fn transcribe(dir: &Path, program: &str, invited: &[String], config: &Config
     silence(&mut microphone, &timeline.muted());
 
     let mut voices = OwnedDiarizationPipeline::from_dir(speakrs, ExecutionMode::CoreMl)?;
-    let theirs = find_turns(&mut voices, &system)?;
+    let mut theirs = find_turns(&mut voices, &system)?;
     // voices near the user's microphone are all taken to be the user
     let mut mine = find_turns(&mut voices, &microphone)?;
     for turn in &mut mine {
         "me".clone_into(&mut turn.voice);
     }
     drop(voices);
+    // after leaving there is only the app's own sound, which can pass for speech
+    if let Some(left) = timeline.left() {
+        theirs.retain(|turn| f64::midpoint(turn.start, turn.end) < left);
+        mine.retain(|turn| f64::midpoint(turn.start, turn.end) < left);
+    }
 
     let language = config.transcripts.as_ref().map_or("en", |t| t.language.as_str());
     let transcriber = Transcriber::load(&cohere, language_token(language)?)?;

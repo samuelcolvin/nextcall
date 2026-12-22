@@ -75,10 +75,11 @@ pub struct SpeakersConfig {
 }
 
 impl Default for SpeakersConfig {
-    /// The class seen in October 2026 (Yogurt), then an older one (stenly).
+    /// The class seen in October 2026 (Yogurt). An older one, `kssMZb`, is now on
+    /// every tile whether or not anyone is talking.
     fn default() -> Self {
         Self {
-            meet_speaking_classes: vec!["v5h6Xc".to_owned(), "kssMZb".to_owned()],
+            meet_speaking_classes: vec!["v5h6Xc".to_owned()],
         }
     }
 }
@@ -212,7 +213,7 @@ mod tests {
         let config: Config = toml::from_str("ical_url = 'https://x.test/secret'\neleven_labs_key = 'k'").unwrap();
         assert!(config.transcripts.is_none() && config.gemini.is_none());
         assert_eq!(config.my_label(), "Me");
-        assert_eq!(config.speakers.meet_speaking_classes.len(), 2);
+        assert_eq!(config.speakers.meet_speaking_classes, ["v5h6Xc"]);
     }
 
     /// Every new section, with defaults filled in and no secret in the log line.
