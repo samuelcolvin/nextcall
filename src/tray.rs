@@ -23,6 +23,7 @@ unsafe extern "C" {
 /// Creates the status item and runs the AppKit event loop. Never returns:
 /// "Quit" terminates the process. Must be called on the main thread.
 pub fn run() -> ! {
+    // SAFETY: the caller is on the main thread, as documented; AppKit checks it
     unsafe { tray_run() }
     unreachable!("tray_run only returns when the app is terminating")
 }
@@ -32,6 +33,7 @@ pub fn run() -> ! {
 /// Thread-safe like [`set_title`].
 pub fn set_log_path(path: &str) {
     let Ok(path) = CString::new(path) else { return };
+    // SAFETY: a valid C string, which the tray copies before returning
     unsafe { tray_set_log_path(path.as_ptr()) }
 }
 
@@ -40,6 +42,7 @@ pub fn set_log_path(path: &str) {
 /// main thread), so blocking on speech is fine, but it must never panic
 /// across the FFI boundary. Call once at startup. Thread-safe.
 pub fn set_check_audio(callback: extern "C" fn()) {
+    // SAFETY: a plain function pointer, valid for the life of the program
     unsafe { tray_set_check_audio(callback) }
 }
 
@@ -47,6 +50,7 @@ pub fn set_check_audio(callback: extern "C" fn()) {
 /// at 14:00"). Thread-safe like [`set_title`].
 pub fn set_status(status: &str) {
     let Ok(status) = CString::new(status) else { return };
+    // SAFETY: a valid C string, which the tray copies before returning
     unsafe { tray_set_status(status.as_ptr()) }
 }
 
@@ -55,6 +59,7 @@ pub fn set_status(status: &str) {
 /// no longer refers to that call. Call every tick so a click always targets
 /// the call the user is looking at. Thread-safe.
 pub fn set_dismiss_target(start_ts: i64) {
+    // SAFETY: passes a number by value
     unsafe { tray_set_dismiss_target(start_ts) }
 }
 
@@ -63,6 +68,7 @@ pub fn set_dismiss_target(start_ts: i64) {
 /// against the *current* next call — a stale value (the call changed while we
 /// slept) must be ignored, never applied to a different call. Thread-safe.
 pub fn dismissed_ts() -> Option<i64> {
+    // SAFETY: only reads an atomic
     match unsafe { tray_dismissed_ts() } {
         0 => None,
         ts => Some(ts),
@@ -74,6 +80,7 @@ pub fn dismissed_ts() -> Option<i64> {
 /// Call every fetch cycle with the current outcome so the icon self-clears
 /// once requests recover. Thread-safe like [`set_title`].
 pub fn set_warning(warning: bool) {
+    // SAFETY: passes a bool by value
     unsafe { tray_set_warning(warning) }
 }
 
@@ -84,5 +91,6 @@ pub fn set_title(title: &str) {
     // Interior NULs can't occur in the countdown strings we generate; skip the
     // update rather than panicking if that ever changes.
     let Ok(title) = CString::new(title) else { return };
+    // SAFETY: a valid C string, which the tray copies before returning
     unsafe { tray_set_title(title.as_ptr()) }
 }

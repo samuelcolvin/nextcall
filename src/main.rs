@@ -1,3 +1,6 @@
+//! Starts the app: logging, configuration, the calendar loop on its own thread,
+//! and the menu bar on the main thread.
+
 mod activity;
 mod config;
 mod ical;
@@ -13,9 +16,13 @@ use chrono::{DateTime, TimeDelta, Utc};
 use std::fs::OpenOptions;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::thread::sleep;
+use std::thread::{self, sleep};
+use std::{env, io, panic, process};
 use tracing::{error, info};
-use tracing_subscriber::fmt::time::ChronoLocal;
+use tracing_subscriber::filter::LevelFilter;
+use tracing_subscriber::fmt::{self, time::ChronoLocal};
+use tracing_subscriber::layer::SubscriberExt;
+use tracing_subscriber::util::SubscriberInitExt;
 
 /// Log timestamp format: RFC 3339 local time at whole-second precision —
 /// chrono has no 1-digit fraction specifier, and microseconds are noise here.
@@ -25,8 +32,8 @@ const LOG_TIME_FORMAT: &str = "%Y-%m-%dT%H:%M:%S%:z";
 /// path so the tray menu's "View Log" item can open it. A fresh file per run
 /// (pid in the name) means old logs never get clobbered mid-read.
 fn init_logging() -> AnyhowResult<String> {
-    let log_path = std::env::temp_dir()
-        .join(format!("nextcall-{}.log", std::process::id()))
+    let log_path = env::temp_dir()
+        .join(format!("nextcall-{}.log", process::id()))
         .to_string_lossy()
         .into_owned();
 
@@ -38,12 +45,8 @@ fn init_logging() -> AnyhowResult<String> {
         .open(&log_path)?;
 
     // Set up tracing subscriber with both file and stderr output
-    use tracing_subscriber::filter::LevelFilter;
-    use tracing_subscriber::layer::SubscriberExt;
-    use tracing_subscriber::util::SubscriberInitExt;
-
     let writer_path = log_path.clone();
-    let file_layer = tracing_subscriber::fmt::layer()
+    let file_layer = fmt::layer()
         .with_writer(move || {
             OpenOptions::new()
                 .create(true)
@@ -55,8 +58,8 @@ fn init_logging() -> AnyhowResult<String> {
         .with_ansi(false)
         .with_target(false);
 
-    let stderr_layer = tracing_subscriber::fmt::layer()
-        .with_writer(std::io::stderr)
+    let stderr_layer = fmt::layer()
+        .with_writer(io::stderr)
         .with_timer(ChronoLocal::new(LOG_TIME_FORMAT.to_owned()))
         .with_ansi(true)
         .with_target(false);
@@ -74,13 +77,14 @@ fn init_logging() -> AnyhowResult<String> {
 fn fatal(subtitle: &str, message: &str) -> ! {
     error!("Fatal error: {message}");
     notifications::send("Nextcall Configuration", Some(subtitle), message, None);
-    std::process::exit(1);
+    process::exit(1);
 }
 
 fn main() {
+    #[expect(clippy::print_stderr, reason = "there is no log to write to")]
     match init_logging() {
         Ok(log_path) => tray::set_log_path(&log_path),
-        Err(e) => eprintln!("Failed to initialize logging: {}", e),
+        Err(e) => eprintln!("Failed to initialize logging: {e}"),
     }
 
     info!("Nextcall starting up");
@@ -113,8 +117,8 @@ fn main() {
 
     // Calendar polling and alerting run off the main thread so the AppKit run
     // loop below is never blocked by network requests.
-    std::thread::spawn(move || {
-        if let Err(err) = background(config) {
+    thread::spawn(move || {
+        if let Err(err) = background(&config) {
             fatal("ERROR", &err.to_string());
         }
     });
@@ -144,7 +148,7 @@ extern "C" fn check_audio() {
     let voice = VOICE.get().and_then(Option::as_deref);
     info!("audio check: speaking test phrase, in call: {}", activity::in_call());
     let phrase = audio_check_phrase(voice);
-    let result = std::panic::catch_unwind(|| say::say(&phrase, voice));
+    let result = panic::catch_unwind(|| say::say(&phrase, voice));
     match result {
         Ok(Ok(())) => info!("audio check: finished"),
         Ok(Err(err)) => {
@@ -178,7 +182,7 @@ const FETCH_LEAD: TimeDelta = TimeDelta::seconds(20);
 /// dismiss toggle, lets the pure [`logic::step`] decide display/alert/sleep,
 /// applies the side effects, and sleeps. The only state: the feed's cache,
 /// the previous tick's timestamp (alerts exactly-once) and a log-only var.
-fn background(config: config::Config) -> AnyhowResult<()> {
+fn background(config: &config::Config) -> AnyhowResult<()> {
     let mut feed = ical::CalendarFeed::new(config.ical_url.clone());
     let mut prev_tick = Utc::now();
     let mut scheduled = Utc::now();

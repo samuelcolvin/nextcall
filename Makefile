@@ -20,17 +20,22 @@ install:
 dev:
 	./dev.sh
 
-.PHONY: format  ## Auto-format rust and python source files
+.PHONY: format  ## Format the Rust code
 format:
 	cargo fmt
 
-.PHONY: lint  ## Lint rust source files
+.PHONY: lint  ## Check formatting, lint with clippy, and check the dependencies with cargo-deny
 lint:
-	cargo fmt
-	cargo clippy -- -D warnings
+	cargo fmt --check
+	cargo clippy --all-targets -- -D warnings
+	cargo deny check
 
-.PHONY: all  ## Run the standard set of checks performed in CI
-all: format build-dev lint
+.PHONY: test  ## Run the tests
+test:
+	cargo test
+
+.PHONY: all  ## Format, then run the checks CI runs
+all: format lint test
 
 .PHONY: help  ## Display this message
 help:

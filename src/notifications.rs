@@ -22,6 +22,7 @@ fn cstring(s: &str) -> CString {
 /// Installs the notification delegate, requests permission, and registers the
 /// "Join" action category. Must be called once at startup, before [`send`].
 pub fn startup() {
+    // SAFETY: takes no arguments
     unsafe { notifications_startup() }
 }
 
@@ -33,12 +34,14 @@ pub fn send(title: &str, subtitle: Option<&str>, body: &str, url: Option<&str>) 
     let subtitle = subtitle.map(cstring);
     let body = cstring(body);
     let url = url.map(cstring);
+    // SAFETY: the strings outlive the call, which copies them, and it accepts
+    // null for the subtitle and url
     unsafe {
         notifications_send(
             title.as_ptr(),
             subtitle.as_ref().map_or(ptr::null(), |s| s.as_ptr()),
             body.as_ptr(),
             url.as_ref().map_or(ptr::null(), |s| s.as_ptr()),
-        )
+        );
     }
 }

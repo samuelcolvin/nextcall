@@ -1,6 +1,6 @@
 //! Compiles the Objective-C helpers in `src/native/` into the cargo build and
 //! links the macOS frameworks they use. All OS interaction lives in those `.m`
-//! files; Rust calls them through plain C functions (see rust-objc.md).
+//! files; Rust calls them through plain C functions (see AGENTS.md).
 
 fn main() {
     println!("cargo:rerun-if-changed=src/native");

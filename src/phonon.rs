@@ -8,6 +8,7 @@ use anyhow::{Context, Result as AnyhowResult, anyhow, bail};
 use ptts::checkpoint::{Checkpoint, ResolveOptions};
 use ptts::preprocess::{Lang, Normalize};
 use ptts::synth::{DeviceKind, Quant, SpeechOptions};
+use reqwest::blocking::Client;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
@@ -16,6 +17,7 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
+use std::thread;
 use std::time::{Duration, Instant};
 use tracing::{error, info};
 
@@ -130,7 +132,7 @@ pub fn ready_voice(voice: &str) -> Option<&'static str> {
 /// safe to call repeatedly (a download already in progress is not repeated).
 pub fn prefetch(voice: &str) {
     let voice = voice.to_owned();
-    std::thread::spawn(move || {
+    thread::spawn(move || {
         // a download is already running: it will fetch the same files
         let Ok(_guard) = DOWNLOAD_LOCK.try_lock() else { return };
         if let Err(err) = download_missing(&voice) {
@@ -166,7 +168,7 @@ fn fetch(repo: &str, file: &str, dest: &Path) -> AnyhowResult<()> {
     if let Some(parent) = dest.parent() {
         fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
     }
-    let client = reqwest::blocking::Client::builder()
+    let client = Client::builder()
         .connect_timeout(Duration::from_secs(30))
         .timeout(Duration::from_secs(600))
         .build()?;
