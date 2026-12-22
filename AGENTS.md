@@ -125,7 +125,7 @@ The main thread runs the AppKit event loop (`tray::run`, never returns; the "Qui
 - Sleep: min of next alert instant, event start, start − 1h, and top-of-minute during a countdown; capped at 180s, floored at 1s
 - `fire_alert` (side-effectful, called by main) sends the notification and speech (skipped when in a call)
 
-`call_list` (the menu's Now and Today sections), `time_range` and `menu_bar_text` are pure too.
+`call_list` (the menu's Now and Today sections), `time_range`, `menu_bar_text` and `later_text` ("Weekly sync, 2h" or "Free today", shown instead of "..." with "Show title in menu bar" on) are pure too.
 
 ### Menu State (`src/menu.rs` + `src/short_title.rs` + `src/store.rs`)
 `menu.rs` holds everything the menu shows behind one lock: the main loop, the recorder and the worker each update their part, and the tray asks for the content as JSON whenever the menu opens (the main loop can sleep for minutes). Switches ("Transcribe calls", "Show title in menu bar") are saved in `~/Library/Application Support/nextcall/settings.json`. `set_problem` drives the warning icon, which shows while any problem is left. `status` is the line at the top: "Recording", "Processing" with the title, or "Meeting saved" for 5 minutes.

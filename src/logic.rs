@@ -143,6 +143,18 @@ pub fn menu_bar_text(countdown: &str, short_title: Option<&str>) -> String {
     }
 }
 
+/// The menu bar text when no call is within the countdown hour: today's next
+/// call ("Weekly sync, 2h", to the nearest hour) or "Free today". `None` during
+/// the day's last call, when neither is right.
+pub fn later_text(list: &CallList, now: DateTime<Utc>, short_title: impl Fn(&str) -> String) -> Option<String> {
+    if let Some(next) = list.today.first() {
+        let minutes = next.start_time.signed_duration_since(now).num_minutes();
+        Some(format!("{}, {}h", short_title(&next.summary), (minutes + 30) / 60))
+    } else {
+        list.now.is_empty().then(|| "Free today".to_owned())
+    }
+}
+
 /// The calls to list in the tray menu.
 #[derive(Debug, Default, PartialEq)]
 pub struct CallList<'a> {
@@ -462,6 +474,20 @@ mod tests {
         assert_eq!(menu_bar_text("17", None), "17");
         // idle: the tray turns this into the logo, so a title must not be added
         assert_eq!(menu_bar_text("...", Some("Weekly sync")), "...");
+    }
+
+    #[test]
+    fn later_texts() {
+        let text = |events: &[NextEvent]| later_text(&call_list(events, now(), &Utc), now(), str::to_uppercase);
+        assert_eq!(text(&[]).unwrap(), "Free today");
+        assert_eq!(text(&[event(300), event(61)]).unwrap(), "STANDUP, 1h");
+        assert_eq!(text(&[event(89)]).unwrap(), "STANDUP, 1h");
+        assert_eq!(text(&[event(90)]).unwrap(), "STANDUP, 2h");
+        // tomorrow's call doesn't count
+        assert_eq!(text(&[event(24 * 60)]).unwrap(), "Free today");
+        // in a call: the next one, or nothing after the last
+        assert_eq!(text(&[event(-15), event(120)]).unwrap(), "STANDUP, 2h");
+        assert_eq!(text(&[event(-15)]), None);
     }
 
     /// Names of the calls listed under Now and Today at [`now`] (09:08) in `tz`.

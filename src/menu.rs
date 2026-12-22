@@ -177,16 +177,28 @@ pub fn should_ask_permissions() -> bool {
     .unwrap_or(false)
 }
 
+/// The menu bar text. Without "Show title in menu bar" it is only the countdown,
+/// or "..." for the logo alone.
+fn bar_text(menu: &Menu, now: DateTime<Utc>) -> String {
+    if !menu.settings.show_title.unwrap_or(true) {
+        return logic::menu_bar_text(&menu.countdown, None);
+    }
+    let events = menu.events.as_deref().unwrap_or_default();
+    // an empty calendar that couldn't be fetched doesn't mean a free day
+    let known = menu.events.is_some() && !(events.is_empty() && menu.problems.contains(&Problem::Calendar));
+    if menu.countdown == "..." && known {
+        let list = logic::call_list(events, now, &Local);
+        if let Some(text) = logic::later_text(&list, now, |title| menu.titles.get(title)) {
+            return text;
+        }
+    }
+    let title = menu.next_title.as_ref().map(|title| menu.titles.get(title));
+    logic::menu_bar_text(&menu.countdown, title.as_deref())
+}
+
 /// Draws the menu bar text from the current state.
 fn render() {
-    let text = with(|menu| {
-        let title = match &menu.next_title {
-            Some(title) if menu.settings.show_title.unwrap_or(true) => Some(menu.titles.get(title)),
-            _ => None,
-        };
-        logic::menu_bar_text(&menu.countdown, title.as_deref())
-    });
-    if let Some(text) = text {
+    if let Some(text) = with(|menu| bar_text(menu, Utc::now())) {
         tray::set_title(&text);
     }
 }
@@ -323,6 +335,25 @@ mod tests {
             transcribe_default,
             titles: ShortTitles::load(None),
         }
+    }
+
+    #[test]
+    fn bar_texts() {
+        let now = Utc::now();
+        // nothing is known until the calendar has loaded
+        assert_eq!(bar_text(&menu(None, None), now), "...");
+        let mut menu = menu(Some(vec![]), None);
+        assert_eq!(bar_text(&menu, now), "Free today");
+        menu.problems.insert(Problem::Calendar);
+        assert_eq!(bar_text(&menu, now), "...");
+        menu.next_title = Some("Standup".to_owned());
+        menu.countdown = "17".to_owned();
+        assert_eq!(bar_text(&menu, now), "Standup, 17m");
+        menu.settings.show_title = Some(false);
+        assert_eq!(bar_text(&menu, now), "17");
+        menu.problems.clear();
+        menu.countdown = "...".to_owned();
+        assert_eq!(bar_text(&menu, now), "...");
     }
 
     #[test]
