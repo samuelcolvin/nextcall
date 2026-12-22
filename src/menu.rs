@@ -41,8 +41,8 @@ struct Menu {
     /// Countdown from [`logic::step`] and the full title of the call it is for.
     countdown: String,
     next_title: Option<String>,
-    /// Title of the call being recorded, and since when.
-    recording: Option<(String, DateTime<Utc>)>,
+    /// Title of the call being recorded.
+    recording: Option<String>,
     /// The transcript of an earlier call is being written.
     writing: bool,
     /// When the notes of the latest call were saved in this run of the app.
@@ -112,8 +112,8 @@ pub fn events() -> Vec<NextEvent> {
     with(|menu| menu.events.clone()).flatten().unwrap_or_default()
 }
 
-/// Sets the call being recorded: its title and start. Shows the microphone icon.
-pub fn set_recording(call: Option<(String, DateTime<Utc>)>) {
+/// Sets the call being recorded: its title. Shows the microphone icon.
+pub fn set_recording(call: Option<String>) {
     tray::set_recording(call.is_some());
     with(|menu| {
         menu.recording = call;
@@ -231,9 +231,8 @@ fn model(menu: &Menu, now: DateTime<Utc>) -> Value {
 /// The line at the top of the menu about recording calls: its text, SF Symbol
 /// and smaller second line. Null when there is nothing to say.
 fn status(menu: &Menu, now: DateTime<Utc>) -> Value {
-    if let Some((title, since)) = &menu.recording {
-        let detail = format!("{}, {} min", shorten(title), (now - *since).num_minutes());
-        json!({"text": "Recording", "symbol": "mic.fill", "detail": detail})
+    if let Some(title) = &menu.recording {
+        json!({"text": "Recording", "symbol": "mic.fill", "detail": shorten(title)})
     } else if menu.writing {
         json!({"text": "Processing", "symbol": "hourglass"})
     } else if menu.saved.is_some_and(|saved| now - saved < SHOW_SAVED_FOR) {
@@ -359,16 +358,16 @@ mod tests {
         // a call being processed comes before that, and a new one before both
         menu.writing = true;
         assert_eq!(status(&menu, now)["text"], "Processing");
-        menu.recording = Some(("Weekly sync".to_owned(), now - TimeDelta::minutes(12)));
+        menu.recording = Some("Weekly sync".to_owned());
         assert_eq!(status(&menu, now)["text"], "Recording");
-        assert_eq!(status(&menu, now)["detail"], "Weekly sync, 12 min");
+        assert_eq!(status(&menu, now)["detail"], "Weekly sync");
     }
 
     #[test]
     fn model_while_recording() {
         let now = Utc::now();
         let mut menu = menu(Some(vec![]), Some(true));
-        menu.recording = Some(("Weekly sync".to_owned(), now));
+        menu.recording = Some("Weekly sync".to_owned());
         let shown = model(&menu, now);
         assert_eq!(shown["transcripts"]["canSkip"], true);
         assert_eq!(shown["transcripts"]["enabled"], true);

@@ -364,7 +364,7 @@ fn start(
             None
         });
     info!("recording a call in {app_name}, scheduled: {}", event.is_some());
-    menu::set_recording(Some((title, now)));
+    menu::set_recording(Some(title));
     Ok(Active {
         program,
         recording,

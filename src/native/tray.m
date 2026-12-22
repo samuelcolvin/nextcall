@@ -193,6 +193,12 @@ static void add_status(NSMenu *menu, NSDictionary *status) {
   NSMenuItem *item = [menu addItemWithTitle:status[@"text"] action:nil keyEquivalent:@""];
   // template image, coloured by the menu like the text
   item.image = [NSImage imageWithSystemSymbolName:status[@"symbol"] accessibilityDescription:nil];
+#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 270000
+  // macOS 27 hides menu images unless asked not to
+  if (@available(macOS 27.0, *)) {
+    item.preferredImageVisibility = NSMenuItemImageVisibilityVisible;
+  }
+#endif
   if (@available(macOS 14.4, *)) {
     item.subtitle = status[@"detail"];
   }
