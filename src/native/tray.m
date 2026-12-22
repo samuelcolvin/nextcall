@@ -162,7 +162,7 @@ static NSMenuItem *add_item(NSMenu *menu, NSString *title, SEL action) {
   return item;
 }
 
-// Adds a greyed-out line of text: a section heading or a status.
+// Adds a greyed-out line of text: a section heading or a note.
 static void add_label(NSMenu *menu, NSString *title) {
   // no action, so NSMenu disables it by itself
   [menu addItemWithTitle:title action:nil keyEquivalent:@""];
@@ -187,6 +187,17 @@ static void add_call(NSMenu *menu, NSDictionary *call) {
   item.representedObject = [NSURL URLWithString:call[@"url"]];
 }
 
+// Adds the line about recording calls: a symbol, text and optional detail,
+// which is left out before macOS 14.4 (recording needs that anyway).
+static void add_status(NSMenu *menu, NSDictionary *status) {
+  NSMenuItem *item = [menu addItemWithTitle:status[@"text"] action:nil keyEquivalent:@""];
+  // template image, coloured by the menu like the text
+  item.image = [NSImage imageWithSystemSymbolName:status[@"symbol"] accessibilityDescription:nil];
+  if (@available(macOS 14.4, *)) {
+    item.subtitle = status[@"detail"];
+  }
+}
+
 // The menu content from Rust, or nil if it isn't available yet.
 static NSDictionary *menu_model(void) {
   char *json = gMenuModel == NULL ? NULL : gMenuModel();
@@ -206,6 +217,11 @@ static void build_menu(NSMenu *menu) {
   [menu removeAllItems];
   NSDictionary *model = menu_model();
 
+  NSDictionary *status = non_null(model[@"status"]);
+  if (status != nil) {
+    add_status(menu, status);
+    [menu addItem:[NSMenuItem separatorItem]];
+  }
   for (NSDictionary *section in model[@"sections"]) {
     add_label(menu, section[@"title"]);
     for (NSDictionary *call in section[@"calls"]) {
@@ -226,10 +242,6 @@ static void build_menu(NSMenu *menu) {
 
   NSDictionary *transcripts = non_null(model[@"transcripts"]);
   if (transcripts != nil) {
-    NSString *status = non_null(transcripts[@"status"]);
-    if (status != nil) {
-      add_label(menu, status);
-    }
     add_switch(menu, @"Transcribe calls", @"toggle-transcribe", [transcripts[@"enabled"] boolValue]);
     if ([transcripts[@"canSkip"] boolValue]) {
       add_switch(menu, @"Don't transcribe this call", @"skip-call", false);

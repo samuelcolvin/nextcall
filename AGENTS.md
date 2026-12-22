@@ -128,7 +128,7 @@ The main thread runs the AppKit event loop (`tray::run`, never returns; the "Qui
 `call_list` (the menu's Now and Today sections), `time_range` and `menu_bar_text` are pure too.
 
 ### Menu State (`src/menu.rs` + `src/short_title.rs` + `src/store.rs`)
-`menu.rs` holds everything the menu shows behind one lock: the main loop, the recorder and the worker each update their part, and the tray asks for the content as JSON whenever the menu opens (the main loop can sleep for minutes). Switches ("Transcribe calls", "Show title in menu bar") are saved in `~/Library/Application Support/nextcall/settings.json`. `set_problem` drives the warning icon, which shows while any problem is left.
+`menu.rs` holds everything the menu shows behind one lock: the main loop, the recorder and the worker each update their part, and the tray asks for the content as JSON whenever the menu opens (the main loop can sleep for minutes). Switches ("Transcribe calls", "Show title in menu bar") are saved in `~/Library/Application Support/nextcall/settings.json`. `set_problem` drives the warning icon, which shows while any problem is left. `status` is the line at the top: "Recording", "Processing", or "Meeting saved" for 5 minutes.
 
 Titles over 15 characters are shortened by Gemini in the background, cached by full title; until then they are cut.
 

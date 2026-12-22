@@ -4,7 +4,7 @@
 //! The tray asks for the menu's content ([`model`]) every time it opens, because
 //! the calendar loop can sleep for minutes and would leave a finished call listed.
 
-use chrono::{DateTime, Local, Utc};
+use chrono::{DateTime, Local, TimeDelta, Utc};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::ffi::{CStr, CString, c_char};
@@ -21,6 +21,9 @@ use crate::{logic, speakers, tray};
 
 /// Longest call title in the menu; more would make the menu very wide.
 const MAX_TITLE_CHARS: usize = 60;
+
+/// How long the menu says "Meeting saved".
+const SHOW_SAVED_FOR: TimeDelta = TimeDelta::minutes(5);
 
 /// Something that shows the warning icon until it's resolved.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -42,6 +45,8 @@ struct Menu {
     recording: Option<(String, DateTime<Utc>)>,
     /// The transcript of an earlier call is being written.
     writing: bool,
+    /// When the notes of the latest call were saved in this run of the app.
+    saved: Option<DateTime<Utc>>,
     problems: BTreeSet<Problem>,
     /// Set by "Don't transcribe this call" until the recorder has acted on it.
     skip_requested: bool,
@@ -69,6 +74,7 @@ pub fn init(config: &Config) {
         next_title: None,
         recording: None,
         writing: false,
+        saved: None,
         problems: BTreeSet::new(),
         skip_requested: false,
         last_transcript: None,
@@ -116,9 +122,14 @@ pub fn set_recording(call: Option<(String, DateTime<Utc>)>) {
     });
 }
 
-/// Sets whether a transcript is being written, for the status line.
+/// Sets whether a finished call is being processed, for the status line.
 pub fn set_writing(writing: bool) {
     with(|menu| menu.writing = writing);
+}
+
+/// Reports that a call's notes were just saved, for the status line.
+pub fn set_saved() {
+    with(|menu| menu.saved = Some(Utc::now()));
 }
 
 /// Reports a problem, or that it's gone. The warning icon shows while any is left.
@@ -202,12 +213,6 @@ fn model(menu: &Menu, now: DateTime<Utc>) -> Value {
     };
     let transcripts = menu.transcribe_default.map(|default| {
         json!({
-            "status": match &menu.recording {
-                Some((title, since)) => {
-                    Some(format!("Transcribing: {}, {} min", shorten(title), (now - *since).num_minutes()))
-                }
-                None => menu.writing.then(|| "Writing transcript…".to_owned()),
-            },
             "enabled": menu.settings.transcribe.unwrap_or(default),
             "canSkip": menu.recording.is_some(),
             "last": menu.last_transcript,
@@ -215,11 +220,27 @@ fn model(menu: &Menu, now: DateTime<Utc>) -> Value {
         })
     });
     json!({
+        "status": status(menu, now),
         "sections": sections,
         "empty": empty,
         "showTitle": menu.settings.show_title.unwrap_or(true),
         "transcripts": transcripts,
     })
+}
+
+/// The line at the top of the menu about recording calls: its text, SF Symbol
+/// and smaller second line. Null when there is nothing to say.
+fn status(menu: &Menu, now: DateTime<Utc>) -> Value {
+    if let Some((title, since)) = &menu.recording {
+        let detail = format!("{}, {} min", shorten(title), (now - *since).num_minutes());
+        json!({"text": "Recording", "symbol": "mic.fill", "detail": detail})
+    } else if menu.writing {
+        json!({"text": "Processing", "symbol": "hourglass"})
+    } else if menu.saved.is_some_and(|saved| now - saved < SHOW_SAVED_FOR) {
+        json!({"text": "Meeting saved", "symbol": "checkmark.circle"})
+    } else {
+        Value::Null
+    }
 }
 
 /// The title cut to [`MAX_TITLE_CHARS`], with "…" if anything was lost.
@@ -287,7 +308,6 @@ extern "C" fn menu_action(action: *const c_char) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::TimeDelta;
 
     fn menu(events: Option<Vec<NextEvent>>, transcribe_default: Option<bool>) -> Menu {
         Menu {
@@ -296,6 +316,7 @@ mod tests {
             next_title: None,
             recording: None,
             writing: false,
+            saved: None,
             problems: BTreeSet::new(),
             skip_requested: false,
             last_transcript: None,
@@ -328,13 +349,27 @@ mod tests {
     }
 
     #[test]
+    fn status_line() {
+        let now = Utc::now();
+        let mut menu = menu(Some(vec![]), Some(true));
+        assert!(model(&menu, now)["status"].is_null());
+        menu.saved = Some(now - TimeDelta::minutes(4));
+        assert_eq!(status(&menu, now)["text"], "Meeting saved");
+        assert!(status(&menu, now + TimeDelta::minutes(1)).is_null());
+        // a call being processed comes before that, and a new one before both
+        menu.writing = true;
+        assert_eq!(status(&menu, now)["text"], "Processing");
+        menu.recording = Some(("Weekly sync".to_owned(), now - TimeDelta::minutes(12)));
+        assert_eq!(status(&menu, now)["text"], "Recording");
+        assert_eq!(status(&menu, now)["detail"], "Weekly sync, 12 min");
+    }
+
+    #[test]
     fn model_while_recording() {
         let now = Utc::now();
         let mut menu = menu(Some(vec![]), Some(true));
-        menu.writing = true;
-        menu.recording = Some(("Weekly sync".to_owned(), now - TimeDelta::minutes(12)));
+        menu.recording = Some(("Weekly sync".to_owned(), now));
         let shown = model(&menu, now);
-        assert_eq!(shown["transcripts"]["status"], "Transcribing: Weekly sync, 12 min");
         assert_eq!(shown["transcripts"]["canSkip"], true);
         assert_eq!(shown["transcripts"]["enabled"], true);
     }

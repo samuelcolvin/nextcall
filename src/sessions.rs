@@ -174,8 +174,12 @@ fn process_all(config: &Config) -> AnyhowResult<()> {
     let mut any_note = false;
     for mut session in Session::all()? {
         let Some(end) = session.meta.end else { continue };
+        let is_new = session.meta.note.is_none();
         if let Err(err) = process(&mut session, config, &repo) {
             result = Err(err.context(format!("call of {}", session.meta.start)));
+        }
+        if is_new && session.meta.note.is_some() {
+            menu::set_saved();
         }
         menu::set_writing(false);
         if let Some(note) = &session.meta.note {
