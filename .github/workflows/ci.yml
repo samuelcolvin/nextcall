@@ -6,8 +6,8 @@ on:
       - main
   pull_request: {}
 
-permissions:
-  contents: read
+# no job gets a permission it does not ask for
+permissions: {}
 
 # a new push to a pull request replaces its running checks
 concurrency:
@@ -18,10 +18,12 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  # one job, because the app only builds on macOS and both steps need the same build
-  check:
+  # lint and test run on macOS because the app only builds there
+  lint:
     runs-on: macos-latest
-    timeout-minutes: 45
+    permissions:
+      contents: read
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -43,5 +45,46 @@ jobs:
         with:
           tool: cargo-deny
 
-      - run: make lint
+      # every hook in .pre-commit-config.yaml, which includes `make lint` and zizmor
+      - name: Run prek
+        uses: j178/prek-action@7b101f8338a08d2bd6fdb3625e4e7692428763a3 # v3.1.1
+        with:
+          cache: false
+        env:
+          # the hook is for a developer's machine: a push to main runs this job on main
+          SKIP: no-commit-to-branch
+          # zizmor skips its online audits, including known-vulnerable-actions, without a token
+          GH_TOKEN: ${{ github.token }}
+
+  test:
+    runs-on: macos-latest
+    permissions:
+      contents: read
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # no release versioning, see https://github.com/dtolnay/rust-toolchain/issues/180
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+        with:
+          toolchain: stable
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
       - run: make test
+
+  # https://github.com/marketplace/actions/alls-green#why used for branch protection checks
+  check:
+    if: always()
+    needs: [lint, test]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Decide whether the needed jobs succeeded or failed
+        uses: re-actors/alls-green@b5b5b37504aa4183270bd3d855c52a67f212be35 # v1.3.0
+        with:
+          jobs: ${{ toJSON(needs) }}

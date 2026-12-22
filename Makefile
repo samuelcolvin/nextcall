@@ -20,6 +20,10 @@ install:
 dev:
 	./dev.sh
 
+.PHONY: install-hooks  ## Install the git hooks in .pre-commit-config.yaml with prek
+install-hooks:
+	uvx prek install --install-hooks
+
 .PHONY: format  ## Format the Rust code
 format:
 	cargo fmt

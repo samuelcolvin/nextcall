@@ -267,7 +267,7 @@ fn occurrences(
 
 /// Expands a recurring event's rule to concrete occurrences from an hour ago
 /// onwards, limited to [`RECURRING_OCCURRENCE_LIMIT`]. EXDATEs are honoured
-/// by the `rrule` crate; returns empty (with a warning) on unparseable rules.
+/// by the `rrule` crate; returns empty (with a warning) on unparsable rules.
 fn expand_rrule(event: &IcalEvent, now: DateTime<Utc>) -> Vec<DateTime<Utc>> {
     // The rrule crate parses raw iCalendar lines, so reconstruct the
     // recurrence-related lines of this event.
@@ -282,10 +282,7 @@ fn expand_rrule(event: &IcalEvent, now: DateTime<Utc>) -> Vec<DateTime<Utc>> {
     let rrule_set: rrule::RRuleSet = match source.parse() {
         Ok(set) => set,
         Err(e) => {
-            warn!(
-                "ignoring unparseable recurrence for {:?}: {e}",
-                get_event_summary(event)
-            );
+            warn!("ignoring unparsable recurrence for {:?}: {e}", get_event_summary(event));
             return Vec::new();
         }
     };
