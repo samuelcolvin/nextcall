@@ -364,7 +364,10 @@ fn start(
             None
         });
     info!("recording a call in {app_name}, scheduled: {}", event.is_some());
-    menu::set_recording(Some(title));
+    menu::set_recording(Some(menu::OngoingCall {
+        title,
+        adhoc: event.is_none(),
+    }));
     Ok(Active {
         program,
         recording,

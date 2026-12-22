@@ -34,6 +34,14 @@ pub enum Problem {
     Transcripts,
 }
 
+/// The call being recorded.
+pub struct OngoingCall {
+    /// The calendar's title, or for an ad-hoc call the app's name.
+    pub title: String,
+    /// The call isn't in the calendar.
+    pub adhoc: bool,
+}
+
 /// The state behind the menu.
 struct Menu {
     /// Known calls; `None` until the calendar has loaded once.
@@ -41,8 +49,7 @@ struct Menu {
     /// Countdown from [`logic::step`] and the full title of the call it is for.
     countdown: String,
     next_title: Option<String>,
-    /// Title of the call being recorded.
-    recording: Option<String>,
+    recording: Option<OngoingCall>,
     /// Title of the finished call being processed.
     processing: Option<String>,
     /// When the notes of the latest call were saved in this run of the app.
@@ -112,14 +119,15 @@ pub fn events() -> Vec<NextEvent> {
     with(|menu| menu.events.clone()).flatten().unwrap_or_default()
 }
 
-/// Sets the call being recorded: its title. Shows the microphone icon.
-pub fn set_recording(call: Option<String>) {
+/// Sets the call being recorded, which shows the microphone icon.
+pub fn set_recording(call: Option<OngoingCall>) {
     tray::set_recording(call.is_some());
     with(|menu| {
         menu.recording = call;
         // a click that came too late mustn't skip the next call
         menu.skip_requested = false;
     });
+    render();
 }
 
 /// Sets the title of the finished call being processed, for the status line.
@@ -184,10 +192,19 @@ fn bar_text(menu: &Menu, now: DateTime<Utc>) -> String {
         return logic::menu_bar_text(&menu.countdown, None);
     }
     let events = menu.events.as_deref().unwrap_or_default();
+    let idle = menu.countdown == "...";
+    // the countdown to a call within the hour matters more than the current one
+    if idle && menu.recording.as_ref().is_some_and(|call| call.adhoc) {
+        return "Adhoc call".to_owned();
+    }
     // an empty calendar that couldn't be fetched doesn't mean a free day
     let known = menu.events.is_some() && !(events.is_empty() && menu.problems.contains(&Problem::Calendar));
-    if menu.countdown == "..." && known {
+    if idle && known {
         let list = logic::call_list(events, now, &Local);
+        // a call that runs over isn't a free day
+        if let Some(call) = menu.recording.as_ref().filter(|_| list.today.is_empty()) {
+            return menu.titles.get(&call.title);
+        }
         if let Some(text) = logic::later_text(&list, now, |title| menu.titles.get(title)) {
             return text;
         }
@@ -243,8 +260,8 @@ fn model(menu: &Menu, now: DateTime<Utc>) -> Value {
 /// The line at the top of the menu about recording calls: its text, SF Symbol
 /// and smaller second line. Null when there is nothing to say.
 fn status(menu: &Menu, now: DateTime<Utc>) -> Value {
-    if let Some(title) = &menu.recording {
-        json!({"text": "Recording", "symbol": "mic.fill", "detail": shorten(title)})
+    if let Some(call) = &menu.recording {
+        json!({"text": "Recording", "symbol": "mic.fill", "detail": shorten(&call.title)})
     } else if let Some(title) = &menu.processing {
         json!({"text": format!("Processing {}", shorten(title)), "symbol": "hourglass"})
     } else if menu.saved.is_some_and(|saved| now - saved < SHOW_SAVED_FOR) {
@@ -337,6 +354,31 @@ mod tests {
         }
     }
 
+    fn ongoing(title: &str, adhoc: bool) -> OngoingCall {
+        OngoingCall {
+            title: title.to_owned(),
+            adhoc,
+        }
+    }
+
+    #[test]
+    fn bar_text_in_a_call() {
+        let now = Utc::now();
+        let mut menu = menu(Some(vec![]), Some(true));
+        menu.recording = Some(ongoing("Google Meet", true));
+        assert_eq!(bar_text(&menu, now), "Adhoc call");
+        // an imminent call still counts down
+        menu.next_title = Some("Standup".to_owned());
+        menu.countdown = "17".to_owned();
+        assert_eq!(bar_text(&menu, now), "Standup, 17m");
+        // a scheduled call that runs over
+        menu.countdown = "...".to_owned();
+        menu.recording = Some(ongoing("Weekly sync", false));
+        assert_eq!(bar_text(&menu, now), "Weekly sync");
+        menu.recording = None;
+        assert_eq!(bar_text(&menu, now), "Free today");
+    }
+
     #[test]
     fn bar_texts() {
         let now = Utc::now();
@@ -389,7 +431,7 @@ mod tests {
         // a call being processed comes before that, and a new one before both
         menu.processing = Some("Weekly sync".to_owned());
         assert_eq!(status(&menu, now)["text"], "Processing Weekly sync");
-        menu.recording = Some("Weekly sync".to_owned());
+        menu.recording = Some(ongoing("Weekly sync", false));
         assert_eq!(status(&menu, now)["text"], "Recording");
         assert_eq!(status(&menu, now)["detail"], "Weekly sync");
     }
@@ -398,7 +440,7 @@ mod tests {
     fn model_while_recording() {
         let now = Utc::now();
         let mut menu = menu(Some(vec![]), Some(true));
-        menu.recording = Some("Weekly sync".to_owned());
+        menu.recording = Some(ongoing("Weekly sync", false));
         let shown = model(&menu, now);
         assert_eq!(shown["transcripts"]["canSkip"], true);
         assert_eq!(shown["transcripts"]["enabled"], true);
