@@ -343,7 +343,7 @@ mod tests {
         let mut vocab = vec![String::new(); 10];
         vocab[3] = "<|endoftext|>".into();
         vocab[5] = "\u{2581}Hello".into();
-        vocab[6] = "\u{2581}caf".into();
+        vocab[6] = "\u{2581}caf".into(); // codespell:ignore caf
         vocab[7] = "<0xC3>".into();
         vocab[8] = "<0xA9>".into();
         vocab[9] = "<|en|>".into();
