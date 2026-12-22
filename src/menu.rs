@@ -43,8 +43,8 @@ struct Menu {
     next_title: Option<String>,
     /// Title of the call being recorded.
     recording: Option<String>,
-    /// The transcript of an earlier call is being written.
-    writing: bool,
+    /// Title of the finished call being processed.
+    processing: Option<String>,
     /// When the notes of the latest call were saved in this run of the app.
     saved: Option<DateTime<Utc>>,
     problems: BTreeSet<Problem>,
@@ -73,7 +73,7 @@ pub fn init(config: &Config) {
         countdown: "...".to_owned(),
         next_title: None,
         recording: None,
-        writing: false,
+        processing: None,
         saved: None,
         problems: BTreeSet::new(),
         skip_requested: false,
@@ -122,9 +122,9 @@ pub fn set_recording(call: Option<String>) {
     });
 }
 
-/// Sets whether a finished call is being processed, for the status line.
-pub fn set_writing(writing: bool) {
-    with(|menu| menu.writing = writing);
+/// Sets the title of the finished call being processed, for the status line.
+pub fn set_processing(title: Option<String>) {
+    with(|menu| menu.processing = title);
 }
 
 /// Reports that a call's notes were just saved, for the status line.
@@ -233,8 +233,8 @@ fn model(menu: &Menu, now: DateTime<Utc>) -> Value {
 fn status(menu: &Menu, now: DateTime<Utc>) -> Value {
     if let Some(title) = &menu.recording {
         json!({"text": "Recording", "symbol": "mic.fill", "detail": shorten(title)})
-    } else if menu.writing {
-        json!({"text": "Processing", "symbol": "hourglass"})
+    } else if let Some(title) = &menu.processing {
+        json!({"text": format!("Processing {}", shorten(title)), "symbol": "hourglass"})
     } else if menu.saved.is_some_and(|saved| now - saved < SHOW_SAVED_FOR) {
         json!({"text": "Meeting saved", "symbol": "checkmark.circle"})
     } else {
@@ -314,7 +314,7 @@ mod tests {
             countdown: "...".to_owned(),
             next_title: None,
             recording: None,
-            writing: false,
+            processing: None,
             saved: None,
             problems: BTreeSet::new(),
             skip_requested: false,
@@ -356,8 +356,8 @@ mod tests {
         assert_eq!(status(&menu, now)["text"], "Meeting saved");
         assert!(status(&menu, now + TimeDelta::minutes(1)).is_null());
         // a call being processed comes before that, and a new one before both
-        menu.writing = true;
-        assert_eq!(status(&menu, now)["text"], "Processing");
+        menu.processing = Some("Weekly sync".to_owned());
+        assert_eq!(status(&menu, now)["text"], "Processing Weekly sync");
         menu.recording = Some("Weekly sync".to_owned());
         assert_eq!(status(&menu, now)["text"], "Recording");
         assert_eq!(status(&menu, now)["detail"], "Weekly sync");

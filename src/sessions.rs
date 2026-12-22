@@ -181,7 +181,7 @@ fn process_all(config: &Config) -> AnyhowResult<()> {
         if is_new && session.meta.note.is_some() {
             menu::set_saved();
         }
-        menu::set_writing(false);
+        menu::set_processing(None);
         if let Some(note) = &session.meta.note {
             any_note = true;
             menu::set_last_transcript(repo.join(note));
@@ -278,8 +278,8 @@ fn process(session: &mut Session, config: &Config, repo: &Path) -> AnyhowResult<
 
 /// Transcribes a call and saves the result in its folder.
 fn transcribe(session: &Session, config: &Config) -> AnyhowResult<Transcript> {
-    menu::set_writing(true);
     let meta = &session.meta;
+    menu::set_processing(Some(meta.title.as_ref().unwrap_or(&meta.app_name).clone()));
     let transcript = transcript::transcribe(&session.dir, &meta.program, &meta.attendees, config)?;
     store::write_json(&session.dir.join(TRANSCRIPT_FILE), &transcript)?;
     Ok(transcript)
