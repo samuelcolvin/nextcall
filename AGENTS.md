@@ -15,6 +15,7 @@ make format          # cargo fmt
 make lint            # check formatting, clippy on all targets with -D warnings, and cargo deny
 make test            # cargo test
 make all             # format, lint and test
+make install-hooks   # run the checks in .pre-commit-config.yaml on each commit, with prek
 ./build.sh           # build nextcall_dev.app; notifications don't work from the bare binary
 ```
 
@@ -82,7 +83,8 @@ Every `unsafe` block has a `// SAFETY:` comment saying why it is sound. Keep `un
 - The Objective-C code has no tests. After changing it, or anything the menu shows, run `./build.sh` and check the
   real app.
 
-CI (`.github/workflows/ci.yml`) runs `make lint` and `make test` on macOS for every pull request.
+CI (`.github/workflows/ci.yml`) has a `lint` job, which runs every hook in `.pre-commit-config.yaml` (`make lint`,
+zizmor, codespell and yamlfmt among them), and a `test` job, which runs `make test`. `check` requires both.
 
 ## Configuration
 
