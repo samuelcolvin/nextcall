@@ -1,11 +1,13 @@
 //! Slack huddles in the desktop app. Reads English labels only.
 //!
-//! The huddle is a window of its own or part of the main one. Every tile has an identifier that says whose it is, and the one of whoever is
+//! The huddle is a window of its own or part of the main one. Most tiles have an identifier that says whose it is, and the one of whoever is
 //! talking gets a readable CSS class, about 1.5 s longer than they talk.
 
 use super::{App, AxNode, Reading, name_like};
 
 const TILE: &str = "huddle-grid-gridcell";
+/// The only mark of a tile in some layouts, where it has no identifier.
+const TILE_CLASS: &str = "p-huddle_peer_tile";
 /// A hidden description inside a tile, whose identifier starts the same way.
 const TILE_DESCRIPTION: &str = "a11y_huddle_peer_tile_description";
 const SPEAKING: &str = "p-huddle_peer_tile__overlay--active_speaker";
@@ -35,15 +37,22 @@ pub fn read(windows: &[AxNode]) -> Option<Reading> {
         window.walk(&mut |node, _| {
             // only there once joined, unlike the microphone, which Slack opens before
             reading.in_call |= node.role == "AXButton" && node.label().eq_ignore_ascii_case("leave huddle");
-            let Some(id) = node.id.as_deref() else { return };
-            if !id.starts_with(TILE) || id.contains(TILE_DESCRIPTION) {
+            let id = node.id.as_deref().unwrap_or_default();
+            let tile = id.starts_with(TILE) || node.has_class(TILE_CLASS);
+            if !tile || id.contains(TILE_DESCRIPTION) {
                 return;
             }
             reading.in_call = true;
             let (mut name, mut muted) = (None, None);
             node.walk(&mut |part, _| {
                 for label in [&part.description, &part.title, &part.value].into_iter().flatten() {
-                    name = name.or_else(|| label.strip_prefix("View ")?.strip_suffix("'s profile"));
+                    // Slack writes a curly apostrophe, and a straight one costs nothing to accept
+                    name = name.or_else(|| {
+                        let label = label.strip_prefix("View ")?;
+                        label
+                            .strip_suffix("'s profile")
+                            .or_else(|| label.strip_suffix("’s profile"))
+                    });
                     if label.contains("audio is on") {
                         muted = Some(false);
                     } else if label.contains("audio is off") {
@@ -103,6 +112,35 @@ mod tests {
         assert_eq!(reading.speaking, ["Tom Reed"]);
         assert_eq!((reading.me.as_deref(), reading.muted), (Some("Priya Shah"), Some(true)));
         assert!(read(&[node("AXWindow", "general - Slack", vec![])]).is_none());
+    }
+
+    /// A tile as Slack showed it in December 2026: the name is the cell's own
+    /// label, with a curly apostrophe.
+    fn real_tile(name: &str, speaking: bool) -> AxNode {
+        let overlay = node("AXGroup", "video is on, audio is on", vec![]).class("p-huddle_peer_tile__name_overlay");
+        let overlay = if speaking { overlay.class(SPEAKING) } else { overlay };
+        node("AXCell", &format!("View {name}’s profile"), vec![overlay]).class(TILE_CLASS)
+    }
+
+    /// Both real layouts give names: with identifiers, and with only a class.
+    #[test]
+    fn real_layouts() {
+        let with_ids = vec![
+            real_tile("Priya Shah", false).id("huddle-grid-gridcell-self_U0AAAAAAA"),
+            real_tile("Tom Reed", true).id("huddle-grid-gridcell-peer_U0BBBBBBB"),
+        ];
+        let reading = read(&[node("AXWindow", "", with_ids)]).unwrap();
+        assert_eq!(reading.participants, ["Priya Shah", "Tom Reed"]);
+        assert_eq!(reading.speaking, ["Tom Reed"]);
+        assert_eq!(reading.me.as_deref(), Some("Priya Shah"));
+
+        let description = node("AXGroup", "", vec![]).id(&format!("undefined-{TILE_DESCRIPTION}"));
+        let without_ids = vec![real_tile("Priya Shah", false), real_tile("Tom Reed", true), description];
+        let mut window = node("AXWindow", "", without_ids);
+        assert!(keep_huddle(&mut window));
+        let reading = read(&[window]).unwrap();
+        assert_eq!(reading.participants, ["Priya Shah", "Tom Reed"]);
+        assert_eq!(reading.speaking, ["Tom Reed"]);
     }
 
     /// Messages are dropped from a window with a huddle, and nothing the parser
