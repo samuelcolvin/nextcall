@@ -28,7 +28,8 @@ Run `make format` and `make lint` after every Rust change, and `make test` befor
 - If a task seems to need a feature, option or dependency the user did not ask for, ask before adding it.
 - The repository is public. Never put real names, meeting titles, calendar URLs or keys in code, tests, commits or
   pull requests; make up names for tests.
-- Never log a secret or the calendar URL. Only its host is shown.
+- Never log a secret, the calendar URL (only its host is shown) or the text of a transcript.
+- Recorded audio never leaves the Mac and never goes into git. Only the transcript text is sent to Gemini.
 
 ## Code style
 
@@ -79,6 +80,7 @@ Every `unsafe` block has a `// SAFETY:` comment saying why it is sound. Keep `un
 - Keep decisions in pure functions that take the time and state as arguments, as `logic::step` does, so tests need no
   clock, network or macOS API.
 - Unit tests go in `mod tests` at the end of the file they test.
+- When a call app's window breaks a parser in `src/speakers/`, add the window to its tests, with made-up names.
 - Tests must pass on a CI machine: no network, microphone, calendar or permissions.
 - The Objective-C code has no tests. After changing it, or anything the menu shows, run `./build.sh` and check the
   real app.

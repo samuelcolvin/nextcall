@@ -83,6 +83,7 @@ pub fn set_warning(warning: bool) {
 /// Shows the microphone icon while a call is being recorded. Thread-safe like
 /// [`set_title`].
 pub fn set_recording(recording: bool) {
+    // SAFETY: passes a bool by value
     unsafe { tray_set_recording(recording) }
 }
 
@@ -95,6 +96,7 @@ pub fn set_menu(
     free_model: extern "C" fn(*mut c_char),
     action: extern "C" fn(*const c_char),
 ) {
+    // SAFETY: plain function pointers, valid for the life of the program
     unsafe { tray_set_menu(model, free_model, action) }
 }
 

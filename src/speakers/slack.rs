@@ -70,6 +70,7 @@ pub fn read(windows: &[AxNode]) -> Option<Reading> {
 mod tests {
     use super::super::testing::{node, text};
     use super::*;
+    use std::slice;
 
     fn tile(id: &str, name: &str, audio: &str, speaking: bool) -> AxNode {
         let overlay = node("AXGroup", "", vec![]);
@@ -117,7 +118,7 @@ mod tests {
                 tile("huddle-grid-gridcell-peer_U0BBBBBBB", "Tom Reed", "on", true).nested(5),
             ],
         );
-        let before = read(std::slice::from_ref(&window));
+        let before = read(slice::from_ref(&window));
         assert!(keep_huddle(&mut window));
         assert!(!format!("{window:?}").contains("secret"));
         assert_eq!(read(&[window]), before);

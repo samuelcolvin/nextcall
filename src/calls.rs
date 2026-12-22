@@ -39,6 +39,7 @@ const STOP_AFTER_BLIND: f64 = 45.0;
 const MIN_RECORDING: f64 = 20.0;
 
 /// What can be seen at one moment.
+#[expect(clippy::struct_excessive_bools, reason = "independent facts, not states")]
 struct Observation {
     /// Seconds on any steady clock.
     now: f64,
@@ -417,6 +418,7 @@ mod tests {
     }
 
     /// A Meet window, joined or not.
+    #[expect(clippy::unnecessary_wraps, reason = "every caller needs an `Option`")]
     fn meet(in_call: bool, key: &str) -> Option<Reading> {
         Some(Reading {
             app: App::Meet,

@@ -7,9 +7,10 @@ use std::ffi::c_int;
 use std::fs::File;
 use std::io::BufWriter;
 use std::path::{Path, PathBuf};
+use std::slice;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Mutex, PoisonError};
-use std::thread::JoinHandle;
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 use tracing::{info, warn};
 
@@ -55,7 +56,7 @@ static SINK: Mutex<Option<Sender<Chunk>>> = Mutex::new(None);
 /// a missed deadline here would cost us samples, not disturb the call.
 extern "C" fn on_samples(track: c_int, samples: *const f32, frames: u32, sample_time: f64, seconds: f64, rate: f64) {
     // SAFETY: recorder.m passes `frames` valid samples that live through the call
-    let samples = unsafe { std::slice::from_raw_parts(samples, frames as usize) }.to_vec();
+    let samples = unsafe { slice::from_raw_parts(samples, frames as usize) }.to_vec();
     if let Some(sink) = &*SINK.lock().unwrap_or_else(PoisonError::into_inner) {
         // fails only while stopping
         let _ = sink.send(Chunk {
@@ -71,6 +72,7 @@ extern "C" fn on_samples(track: c_int, samples: *const f32, frames: u32, sample_
 /// Makes macOS ask for the recording permissions now rather than during a call.
 /// Blocks for a second. Must not be called while recording.
 pub fn request_permissions() {
+    // SAFETY: `on_samples` is valid for the life of the program
     unsafe { recorder_request_permissions(on_samples) }
 }
 
@@ -100,7 +102,10 @@ impl Recording {
         ];
         let (sink, chunks) = channel();
         *SINK.lock().unwrap_or_else(PoisonError::into_inner) = Some(sink);
+        // SAFETY: only reads the clock
         let started = unsafe { recorder_clock() };
+        // SAFETY: `on_samples` is valid for the life of the program, and an unknown
+        // device returns an error
         let status = unsafe { recorder_start(on_samples, microphone) };
         if status != 0 {
             *SINK.lock().unwrap_or_else(PoisonError::into_inner) = None;
@@ -109,19 +114,22 @@ impl Recording {
                 _ => bail!("macOS didn't let us record the Mac's sound"),
             }
         }
-        let writer = std::thread::spawn(move || write_tracks(&chunks, tracks, started));
+        let writer = thread::spawn(move || write_tracks(&chunks, tracks, started));
         Ok(Self { started, writer })
     }
 
     /// Seconds since the start of the files.
     pub fn elapsed(&self) -> f64 {
+        // SAFETY: only reads the clock
         let now = unsafe { recorder_clock() };
         now - self.started
     }
 
     /// Follows the call app, or the user, to another microphone. Cheap when
     /// nothing changed.
+    #[expect(clippy::unused_self, reason = "only valid during a recording, which `self` proves")]
     pub fn use_microphone(&self, device: u32) {
+        // SAFETY: passes a number by value; an unknown device returns false
         if !unsafe { recorder_use_microphone(device) } {
             warn!("no usable microphone, recording only the other side");
         }
@@ -129,6 +137,7 @@ impl Recording {
 
     /// Stops and completes the files.
     pub fn stop(self) -> AnyhowResult<Finished> {
+        // SAFETY: `self` proves that a recording was started, and is consumed here
         unsafe { recorder_stop() };
         // the writer ends once the channel closes
         *SINK.lock().unwrap_or_else(PoisonError::into_inner) = None;
@@ -182,7 +191,7 @@ impl Track {
     fn create(path: &Path) -> AnyhowResult<Self> {
         let spec = hound::WavSpec {
             channels: 1,
-            sample_rate: SAMPLE_RATE as u32,
+            sample_rate: u32::try_from(SAMPLE_RATE)?,
             bits_per_sample: 16,
             sample_format: hound::SampleFormat::Int,
         };
@@ -390,10 +399,16 @@ fn read_wav(path: &PathBuf) -> AnyhowResult<Vec<f32>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::f64::consts::TAU;
 
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "small and positive"
+    )]
     fn tone(hz: f64, rate: f64, seconds: f64) -> Vec<f32> {
         (0..(rate * seconds) as usize)
-            .map(|i| (i as f64 * hz * std::f64::consts::TAU / rate).sin() as f32)
+            .map(|i| (i as f64 * hz * TAU / rate).sin() as f32)
             .collect()
     }
 
@@ -410,7 +425,7 @@ mod tests {
                 tone(hz, rate, 1.0).chunks(511).flat_map(|b| r.push(b)).collect()
             };
             let speech = run(1_000.0);
-            assert!((speech.len() as i64 - 16_000).abs() < 40, "{rate}: {}", speech.len());
+            assert!(speech.len().abs_diff(16_000) < 40, "{rate}: {}", speech.len());
             let expected = tone(1_000.0, 16_000.0, 1.0);
             let pairs = speech[100..15_000].iter().zip(&expected[100..]);
             let error = pairs.map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
@@ -423,6 +438,11 @@ mod tests {
 
     /// Feeds a clock 10 ms chunks from `from` to `to` seconds of a device that
     /// claims `claimed` Hz but runs at `real`. Returns the number of samples.
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "small and positive"
+    )]
     fn feed(clock: &mut TrackClock, claimed: f64, real: f64, from: f64, to: f64) -> usize {
         let frames = (real / 100.0).round();
         let mut produced = 0;
@@ -444,12 +464,12 @@ mod tests {
     fn gaps_become_silence() {
         let mut clock = TrackClock::default();
         feed(&mut clock, 48_000.0, 48_000.0, 1.0, 5.0);
-        assert!((clock.written as i64 - 80_000).abs() < 1_000, "{}", clock.written);
+        assert!(clock.written.abs_diff(80_000) < 1_000, "{}", clock.written);
         feed(&mut clock, 48_000.0, 48_000.0, 60.0, 61.0);
-        assert!((clock.written as i64 - 61 * 16_000).abs() < 1_000, "{}", clock.written);
+        assert!(clock.written.abs_diff(61 * 16_000) < 1_000, "{}", clock.written);
         // a new device with another rate
         feed(&mut clock, 24_000.0, 24_000.0, 61.0, 70.0);
-        assert!((clock.written as i64 - 70 * 16_000).abs() < 1_000, "{}", clock.written);
+        assert!(clock.written.abs_diff(70 * 16_000) < 1_000, "{}", clock.written);
     }
 
     /// The tap claims 48 kHz but delivers 24 kHz: noticed within a few seconds.
@@ -460,6 +480,6 @@ mod tests {
         assert!((clock.measured - 24_000.0).abs() < 1.0, "{}", clock.measured);
         // the claimed rate goes on being wrong, without being believed again
         let produced = feed(&mut clock, 48_000.0, 24_000.0, 10.0, 20.0);
-        assert!((produced as i64 - 160_000).abs() < 2_000, "{produced}");
+        assert!(produced.abs_diff(160_000) < 2_000, "{produced}");
     }
 }

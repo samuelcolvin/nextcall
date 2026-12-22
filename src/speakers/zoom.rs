@@ -211,7 +211,7 @@ mod tests {
             tile("Priya Shah, Computer audio unmuted, Video on"),
             tile("Ana Ruiz, Computer audio unmuted, Video on"),
         ]);
-        assert!(reading.speaking.is_empty());
+        assert_eq!(reading.speaking, [] as [String; 0]);
         assert!(read(&[], None).is_none());
     }
 

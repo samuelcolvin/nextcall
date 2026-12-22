@@ -140,6 +140,7 @@ fn rebuild(flat: &Flat) -> Vec<AxNode> {
 mod tests {
     use super::super::testing::{node, text};
     use super::*;
+    use std::{env, fs, process};
 
     /// Everything recorded comes back, through changes, removals and gaps.
     #[test]
@@ -168,7 +169,7 @@ mod tests {
                 (0..12).map(|i| text(&i.to_string())).collect(),
             )]),
         ];
-        let path = std::env::temp_dir().join(format!("nextcall-windows-{}.jsonl", std::process::id()));
+        let path = env::temp_dir().join(format!("nextcall-windows-{}.jsonl", process::id()));
         let mut log = WindowLog::create(&path).unwrap();
         for (i, frame) in (0..).zip(&frames) {
             log.record(f64::from(i) / 4.0, frame.as_deref()).unwrap();
@@ -176,7 +177,7 @@ mod tests {
         // an incomplete last line, as after a crash
         log.file.write_all(b"{\"t\":").unwrap();
         let read = read_log(&path, |windows| Some(windows.to_vec())).unwrap();
-        std::fs::remove_file(&path).unwrap();
+        fs::remove_file(&path).unwrap();
         assert_eq!(read.len(), frames.len());
         for (i, ((t, read), frame)) in (0..).zip(read.iter().zip(&frames)) {
             assert_eq!(*t, f64::from(i) / 4.0);

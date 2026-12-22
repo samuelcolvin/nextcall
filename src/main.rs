@@ -29,8 +29,8 @@ use anyhow::{Context, Result as AnyhowResult};
 use chrono::{DateTime, TimeDelta, Utc};
 use std::fs::OpenOptions;
 use std::path::Path;
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{OnceLock, mpsc};
 use std::thread::{self, sleep};
 use std::{env, io, panic, process};
 use tracing::{error, info};
@@ -98,6 +98,7 @@ fn fatal(subtitle: &str, message: &str) -> ! {
 /// `nextcall process <folder>`: transcribes a recorded call again and prints the
 /// Markdown, saving nothing. For trying out a fix on calls whose audio is still
 /// there. Uses Gemini if it's configured.
+#[expect(clippy::print_stdout, reason = "the output of the command")]
 fn process_command(folder: &str) -> AnyhowResult<()> {
     let config = config::get_config()?.context("nextcall.toml not found")?;
     println!("{}", sessions::preview(Path::new(folder), &config)?);
@@ -110,11 +111,11 @@ fn start_transcripts(config: &config::Config) {
     if config.transcripts.is_none() {
         return;
     }
-    let (finished, wake) = std::sync::mpsc::channel();
+    let (finished, wake) = mpsc::channel();
     let worker_config = config.clone();
-    std::thread::spawn(move || sessions::work(&worker_config, &wake));
+    thread::spawn(move || sessions::work(&worker_config, &wake));
     let config = config.clone();
-    std::thread::spawn(move || {
+    thread::spawn(move || {
         sessions::recover();
         // pick up what was recovered
         let _ = finished.send(());
@@ -133,13 +134,13 @@ fn main() {
         Err(e) => eprintln!("Failed to initialize logging: {e}"),
     }
 
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args: Vec<String> = env::args().skip(1).collect();
     if let [command, folder] = args.as_slice()
         && command == "process"
     {
         if let Err(err) = process_command(folder) {
             error!("{err:#}");
-            std::process::exit(1);
+            process::exit(1);
         }
         return;
     }

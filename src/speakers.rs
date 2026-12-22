@@ -16,6 +16,7 @@ mod zoom;
 use serde::{Deserialize, Serialize};
 use std::ffi::{CStr, CString, c_char, c_int};
 use std::fmt;
+use std::mem;
 
 use crate::config::SpeakersConfig;
 pub use log::{WindowLog, read_log};
@@ -32,11 +33,13 @@ unsafe extern "C" {
 /// Whether macOS lets us read other apps' windows. Cheap; the user can change
 /// it at any time.
 pub fn accessibility_allowed_now() -> bool {
+    // SAFETY: takes no arguments and only asks the system
     unsafe { accessibility_allowed() }
 }
 
 /// Shows the macOS prompt that leads to the Accessibility settings.
 pub fn ask_for_accessibility() {
+    // SAFETY: takes no arguments
     unsafe { accessibility_request() }
 }
 
@@ -159,6 +162,7 @@ impl Program {
     /// with a series of snapshots.
     pub fn release(&self) {
         if let Ok(bundle) = CString::new(self.bundle) {
+            // SAFETY: a valid C string, which is only read during the call
             unsafe { callwindow_release(bundle.as_ptr()) }
         }
     }
@@ -199,7 +203,7 @@ fn keep_call_pages(window: &mut AxNode) -> bool {
         }
     }
     let mut pages = Vec::new();
-    collect(std::mem::take(&mut window.children), &mut pages);
+    collect(mem::take(&mut window.children), &mut pages);
     window.children = pages;
     !window.children.is_empty()
 }
@@ -229,7 +233,7 @@ pub struct AxNode {
     #[serde(rename = "h", skip_serializing_if = "Option::is_none")]
     pub height: Option<i64>,
     #[serde(rename = "k", skip_serializing_if = "Vec::is_empty")]
-    pub children: Vec<AxNode>,
+    pub children: Vec<Self>,
 }
 
 impl AxNode {
@@ -376,6 +380,7 @@ mod testing {
 mod tests {
     use super::testing::node;
     use super::*;
+    use std::slice;
 
     /// Helpers map to their app, but an unrelated app with a similar ID doesn't.
     #[test]
@@ -399,7 +404,7 @@ mod tests {
         let mail = node("AXWebArea", "", vec![]).url("https://mail.example.com/");
         let tab = node("AXRadioButton", "Secret plan", vec![]);
         let mut window = node("AXWindow", "", vec![tab, mail.clone().nested(2), page.nested(3)]);
-        let before = meet::read(std::slice::from_ref(&window), &[]);
+        let before = meet::read(slice::from_ref(&window), &[]);
         assert!(before.as_ref().unwrap().in_call);
         assert!(keep_call_pages(&mut window));
         assert!(!format!("{window:?}").contains("Secret"));

@@ -10,6 +10,7 @@ mod coreml;
 pub mod mel;
 
 use std::collections::HashMap;
+use std::fs;
 use std::ops::Range;
 use std::path::Path;
 
@@ -89,7 +90,7 @@ impl Transcriber {
     /// from [`language_token`].
     pub fn load(models: &Path, language: i32) -> AnyhowResult<Self> {
         let dir = models.join("q8");
-        let vocab_json = std::fs::read_to_string(dir.join("vocab.json")).context("reading vocab.json")?;
+        let vocab_json = fs::read_to_string(dir.join("vocab.json")).context("reading vocab.json")?;
         let map: HashMap<String, String> = serde_json::from_str(&vocab_json)?;
         let mut vocab = vec![String::new(); map.len()];
         for (id, piece) in map {
@@ -133,9 +134,11 @@ impl Transcriber {
 
             // Encoder: [1, 128, 3500] fp32 + valid frame count → [1, 438, 1024] fp16.
             let features = new_array(&[1, N_MELS, ENCODER_FRAMES], MLMultiArrayDataType::Float32)?;
+            // SAFETY: from `new_array` with this type, and the only slice of it
             (unsafe { as_mut_slice::<f32>(&features) }).copy_from_slice(&mel.data);
             let feature_length = new_array(&[1], MLMultiArrayDataType::Int32)?;
-            (unsafe { as_mut_slice::<i32>(&feature_length) })[0] = mel.valid_frames as i32;
+            // SAFETY: as for `features`
+            (unsafe { as_mut_slice::<i32>(&feature_length) })[0] = i32::try_from(mel.valid_frames)?;
             let encoded = self
                 .encoder
                 .predict(&[("input_features", &features), ("feature_length", &feature_length)])?;
@@ -176,8 +179,10 @@ impl Transcriber {
 
         // Additive masks: encoder frames past the audio, and cache slots not yet written.
         let cross_mask = new_array(&[1, 1, 1, ENCODER_SEQ], MLMultiArrayDataType::Float16)?;
+        // SAFETY: from `new_array` with a 16-bit type, and the only slice of it
         (unsafe { as_mut_slice::<u16>(&cross_mask) })[encoder_valid..].fill(f16::from_f32(MASKED).to_bits());
         let self_mask = new_array(&[1, 1, 1, CACHE_SLOTS], MLMultiArrayDataType::Float16)?;
+        // SAFETY: as for `cross_mask`
         (unsafe { as_mut_slice::<u16>(&self_mask) }).fill(f16::from_f32(MASKED).to_bits());
 
         let cache_shape = [1, KV_HEADS, CACHE_SLOTS, HEAD_DIM];
@@ -195,9 +200,11 @@ impl Transcriber {
             if step < prompt.len() {
                 current = prompt[step];
             }
+            // SAFETY: from `new_array` with these types; each slice is dropped at once,
+            // and the model is not running
             unsafe {
                 as_mut_slice::<i32>(&input_id)[0] = current;
-                as_mut_slice::<i32>(&position_id)[0] = step as i32;
+                as_mut_slice::<i32>(&position_id)[0] = i32::try_from(step)?;
                 as_mut_slice::<u16>(&self_mask)[step] = 0; // slot `step` is written this step
             }
 
@@ -225,7 +232,9 @@ impl Transcriber {
                     return Ok(None); // still feeding the prompt: logits unused
                 }
                 let logits = out.array("logits")?;
-                Ok(Some(argmax(unsafe { as_slice::<f32>(&logits) }) as i32))
+                // SAFETY: the decoder returns packed fp32 logits, and nothing writes to them
+                let token = argmax(unsafe { as_slice::<f32>(&logits) });
+                Ok(Some(i32::try_from(token)?))
             })?;
 
             if let Some(token) = next {
@@ -243,11 +252,8 @@ impl Transcriber {
 
 /// Encoder frames carrying audio: three stride-2 subsampling convolutions.
 fn encoder_valid_frames(mel_frames: usize) -> usize {
-    let mut n = mel_frames as i64;
-    for _ in 0..3 {
-        n = (n - 1).div_euclid(2) + 1;
-    }
-    (n.max(1) as usize).min(ENCODER_SEQ)
+    // halving and rounding up three times is the same as dividing by 8 once
+    mel_frames.div_ceil(8).clamp(1, ENCODER_SEQ)
 }
 
 /// Index of the first maximum, matching `vDSP_maxvi`'s tie-breaking.
@@ -352,7 +358,7 @@ mod tests {
         assert_eq!(pieces.last().unwrap().end, audio.len());
         assert!(pieces.windows(2).all(|w| w[0].end == w[1].start));
         assert!(pieces.iter().all(|p| p.len() <= MAX_WINDOW && !p.is_empty()));
-        assert!(windows(&[]).is_empty());
+        assert_eq!(windows(&[]), [] as [Range<usize>; 0]);
     }
 
     #[test]

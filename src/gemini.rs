@@ -4,12 +4,14 @@
 //! body at another address and signs in with the user's `gcloud` login.
 
 use anyhow::{Context, Result as AnyhowResult, anyhow, bail};
+use reqwest::blocking::Client;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
+use std::env;
 use std::fs;
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use crate::config::{self, GeminiConfig};
@@ -42,7 +44,7 @@ impl Gemini {
                     .api_key
                     .clone()
                     .filter(|key| !key.is_empty())
-                    .or_else(|| std::env::var("GEMINI_API_KEY").ok())
+                    .or_else(|| env::var("GEMINI_API_KEY").ok())
                     .filter(|key| !key.is_empty())?,
             ),
         };
@@ -75,7 +77,7 @@ impl Gemini {
         schema: &Value,
         thinking: &str,
     ) -> AnyhowResult<T> {
-        let client = reqwest::blocking::Client::builder()
+        let client = Client::builder()
             .connect_timeout(Duration::from_secs(20))
             .timeout(Duration::from_secs(300))
             .build()?;
@@ -181,9 +183,16 @@ static TOKEN: Mutex<Option<(String, Instant)>> = Mutex::new(None);
 /// An access token from the user's `gcloud` login, with the project it bills to
 /// if the login names one. Tokens last an hour and are reused until 5 minutes
 /// before that. Only user logins work, not service account files.
-fn google_token(client: &reqwest::blocking::Client) -> AnyhowResult<(String, Option<String>)> {
+fn google_token(client: &Client) -> AnyhowResult<(String, Option<String>)> {
     const HINT: &str = "run `gcloud auth application-default login`";
-    let path = match std::env::var_os("GOOGLE_APPLICATION_CREDENTIALS") {
+
+    #[derive(Deserialize)]
+    struct Token {
+        access_token: String,
+        expires_in: u64,
+    }
+
+    let path = match env::var_os("GOOGLE_APPLICATION_CREDENTIALS") {
         Some(path) => PathBuf::from(path),
         None => PathBuf::from(config::home()?).join(".config/gcloud/application_default_credentials.json"),
     };
@@ -193,16 +202,11 @@ fn google_token(client: &reqwest::blocking::Client) -> AnyhowResult<(String, Opt
         bail!("unsupported Google login type {:?}: {HINT}", login.kind);
     }
 
-    let mut cached = TOKEN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut cached = TOKEN.lock().unwrap_or_else(PoisonError::into_inner);
     if let Some((token, expires)) = &*cached
         && Instant::now() < *expires
     {
         return Ok((token.clone(), login.quota_project_id));
-    }
-    #[derive(Deserialize)]
-    struct Token {
-        access_token: String,
-        expires_in: u64,
     }
     let response = client
         .post("https://oauth2.googleapis.com/token")

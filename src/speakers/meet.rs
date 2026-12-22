@@ -5,6 +5,7 @@
 //! A tile is the element seven levels above a name, holding only that name.
 
 use super::{App, AxNode, Reading, name_like};
+use std::ptr;
 
 /// Levels from a name's text up to its tile, as measured by Yogurt.
 const TILE_LEVELS: usize = 7;
@@ -111,7 +112,7 @@ fn read_page<'a>(page: &'a AxNode, speaking_classes: &[String], reading: &mut Re
         let Some((name, me)) = node.text().and_then(parse_name) else {
             return;
         };
-        match tiles.iter_mut().find(|(tile, _)| std::ptr::eq(*tile, path[0])) {
+        match tiles.iter_mut().find(|(tile, _)| ptr::eq(*tile, path[0])) {
             Some((_, names)) => names.push((name, me)),
             None => tiles.push((path[0], vec![(name, me)])),
         }
@@ -178,7 +179,7 @@ fn parse_name(text: &str) -> Option<(String, bool)> {
         && !is_code(name)
         && !NOT_NAMES.contains(&name.to_lowercase().as_str())
         && words.len() <= 5
-        && !(words.len() > 1 && words.iter().any(lowercase))
+        && (words.len() < 2 || !words.iter().any(lowercase))
         && !words.iter().any(|w| matches!(*w, "-" | "–" | "—"))
         && !sentence;
     is_name.then(|| (name.to_owned(), status.eq_ignore_ascii_case("you")))

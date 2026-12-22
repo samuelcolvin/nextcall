@@ -5,13 +5,14 @@
 //! from `checksums.txt`, so a changed or compromised repo can't swap a model.
 
 use anyhow::{Context, Result as AnyhowResult, anyhow, bail};
+use reqwest::blocking::Client;
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{LazyLock, Mutex};
+use std::sync::{LazyLock, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 use tracing::info;
 
@@ -72,7 +73,7 @@ impl ModelRepo {
     /// minutes the first time; returns at once when everything is there.
     pub fn ensure(&self) -> AnyhowResult<PathBuf> {
         // a poisoned lock only means another download panicked: carry on
-        let _guard = DOWNLOAD_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _guard = DOWNLOAD_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
         let dir = self.dir()?;
         for file in self.files() {
             fetch(self.repo, self.revision, file, &dir.join(file))?;
@@ -98,9 +99,9 @@ pub fn fetch(repo: &str, revision: &str, file: &str, dest: &Path) -> AnyhowResul
     if let Some(parent) = dest.parent() {
         fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
     }
-    let client = reqwest::blocking::Client::builder()
+    let client = Client::builder()
         .connect_timeout(Duration::from_secs(30))
-        .timeout(Duration::from_secs(1800))
+        .timeout(Duration::from_mins(30))
         .build()?;
     let mut response = client.get(&url).send()?.error_for_status()?;
     let part = dest.with_extension("part");
@@ -153,6 +154,7 @@ fn hex(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use speakrs::{ExecutionMode, models};
 
     /// Both call models have files listed, and the pinned revision is the one
     /// the `speakrs` crate was built for.
@@ -160,8 +162,8 @@ mod tests {
     fn call_models_have_checksums() {
         assert_eq!(COHERE.files().count(), 16);
         assert!(COHERE.files().any(|f| f == "q8/vocab.json"));
-        assert_eq!(SPEAKRS.revision, speakrs::models::MODEL_REVISION);
-        for file in speakrs::models::required_model_files(speakrs::ExecutionMode::CoreMl) {
+        assert_eq!(SPEAKRS.revision, models::MODEL_REVISION);
+        for file in models::required_model_files(ExecutionMode::CoreMl) {
             assert!(SPEAKRS.files().any(|f| f == file), "{file}");
         }
     }

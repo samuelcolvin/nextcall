@@ -5,6 +5,7 @@
 //! matters: a different window, filterbank or normalisation silently degrades
 //! the transcript instead of failing.
 
+use std::f32::consts::PI;
 use std::sync::Arc;
 
 use realfft::{RealFftPlanner, RealToComplex};
@@ -60,7 +61,7 @@ impl MelSpectrogram {
         let pad_left = (N_FFT - WIN_LENGTH) / 2;
         let denom = (WIN_LENGTH - 1) as f32;
         for n in 0..WIN_LENGTH {
-            window[pad_left + n] = 0.5 * (1.0 - (2.0 * std::f32::consts::PI * n as f32 / denom).cos());
+            window[pad_left + n] = 0.5 * (1.0 - (2.0 * PI * n as f32 / denom).cos());
         }
         let filters = slaney_filterbank()
             .into_iter()

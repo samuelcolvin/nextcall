@@ -5,6 +5,7 @@
 //! committed, nothing is forced, and a rebase that can't finish is undone.
 
 use anyhow::{Context, Result as AnyhowResult, bail};
+use std::env;
 use std::io::Read;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -19,7 +20,7 @@ const TIMEOUT: Duration = Duration::from_secs(120);
 /// Anything that would ask for a password fails instead of waiting.
 fn git(repo: &Path, args: &[&str]) -> AnyhowResult<String> {
     // an app opened from Finder has a bare PATH, without e.g. Homebrew's `gh`
-    let path = std::env::var("PATH").unwrap_or_default();
+    let path = env::var("PATH").unwrap_or_default();
     let mut child = Command::new("git")
         .arg("-C")
         .arg(repo)
@@ -127,6 +128,7 @@ mod tests {
     use super::*;
     use std::fs;
     use std::path::PathBuf;
+    use std::process;
 
     /// A bare remote and two clones in a temporary folder, removed when dropped.
     struct Repos {
@@ -137,7 +139,7 @@ mod tests {
 
     impl Repos {
         fn new(name: &str) -> Self {
-            let dir = std::env::temp_dir().join(format!("nextcall-git-{name}-{}", std::process::id()));
+            let dir = env::temp_dir().join(format!("nextcall-git-{name}-{}", process::id()));
             let _ = fs::remove_dir_all(&dir);
             fs::create_dir_all(&dir).unwrap();
             git(&dir, &["init", "--quiet", "--bare", "--initial-branch=main", "remote"]).unwrap();
@@ -155,6 +157,7 @@ mod tests {
             repos
         }
 
+        #[expect(clippy::unused_self, reason = "reads as an action on the test repos")]
         fn add(&self, repo: &Path, file: &str, text: &str) {
             fs::write(repo.join(file), text).unwrap();
             commit(repo, Path::new(file), &format!("Add {file}")).unwrap();

@@ -6,6 +6,7 @@ use serde::Deserialize;
 use serde_json::json;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::thread;
 use std::time::{Duration, Instant};
 use tracing::{info, warn};
 use unicode_segmentation::UnicodeSegmentation;
@@ -79,7 +80,7 @@ impl ShortTitles {
             return;
         }
         let this = self.clone();
-        std::thread::spawn(move || {
+        thread::spawn(move || {
             let mut any = false;
             for title in wanted {
                 match ask(&gemini, &title) {
@@ -148,6 +149,7 @@ fn cut(title: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::iter;
 
     #[test]
     fn cutting() {
@@ -175,7 +177,7 @@ mod tests {
             gemini: None,
             state: Arc::default(),
         };
-        titles.prepare(std::iter::once("Quarterly planning"), || panic!("nothing to do"));
+        titles.prepare(iter::once("Quarterly planning"), || panic!("nothing to do"));
         assert_eq!(titles.get(" Quarterly planning"), "Quarterly plann");
         titles
             .state()

@@ -10,6 +10,7 @@ use std::collections::BTreeSet;
 use std::ffi::{CStr, CString, c_char};
 use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::{mem, panic, ptr};
 use tracing::{error, info};
 
 use crate::config::Config;
@@ -170,7 +171,7 @@ pub fn transcribing() -> bool {
 
 /// True once after each click on "Don't transcribe this call".
 pub fn take_skip_request() -> bool {
-    with(|menu| std::mem::take(&mut menu.skip_requested)).unwrap_or(false)
+    with(|menu| mem::take(&mut menu.skip_requested)).unwrap_or(false)
 }
 
 /// True the first time ever it's called: macOS should be asked for permissions
@@ -285,11 +286,11 @@ fn shorten(title: &str) -> String {
 /// the main thread as the menu opens. Catches panics, as every callback here
 /// does, because unwinding into Objective-C would abort the app.
 extern "C" fn menu_model() -> *mut c_char {
-    let json = std::panic::catch_unwind(|| with(|menu| model(menu, Utc::now()).to_string()));
+    let json = panic::catch_unwind(|| with(|menu| model(menu, Utc::now()).to_string()));
     json.ok()
         .flatten()
         .and_then(|json| CString::new(json).ok())
-        .map_or(std::ptr::null_mut(), CString::into_raw)
+        .map_or(ptr::null_mut(), CString::into_raw)
 }
 
 /// C callback: releases a string returned by [`menu_model`].
@@ -305,28 +306,26 @@ extern "C" fn menu_action(action: *const c_char) {
     // SAFETY: the tray passes a valid C string that outlives the call
     let action = unsafe { CStr::from_ptr(action) }.to_string_lossy();
     info!("menu: {action}");
-    let result = std::panic::catch_unwind(|| {
-        match &*action {
-            "toggle-transcribe" => {
-                let enabled = transcribing();
-                with(|menu| {
-                    menu.settings.transcribe = Some(!enabled);
-                    menu.settings.save();
-                });
-            }
-            "toggle-title" => {
-                with(|menu| {
-                    menu.settings.show_title = Some(!menu.settings.show_title.unwrap_or(true));
-                    menu.settings.save();
-                });
-                render();
-            }
-            "skip-call" => {
-                with(|menu| menu.skip_requested = true);
-            }
-            "allow-accessibility" => speakers::ask_for_accessibility(),
-            other => error!("unknown menu action {other:?}"),
-        };
+    let result = panic::catch_unwind(|| match &*action {
+        "toggle-transcribe" => {
+            let enabled = transcribing();
+            with(|menu| {
+                menu.settings.transcribe = Some(!enabled);
+                menu.settings.save();
+            });
+        }
+        "toggle-title" => {
+            with(|menu| {
+                menu.settings.show_title = Some(!menu.settings.show_title.unwrap_or(true));
+                menu.settings.save();
+            });
+            render();
+        }
+        "skip-call" => {
+            with(|menu| menu.skip_requested = true);
+        }
+        "allow-accessibility" => speakers::ask_for_accessibility(),
+        other => error!("unknown menu action {other:?}"),
     });
     if result.is_err() {
         error!("menu action {action} panicked");

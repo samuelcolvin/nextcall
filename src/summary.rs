@@ -12,6 +12,7 @@ use crate::transcript::{Line, Transcript, is_unknown};
 
 /// What Gemini made of a call.
 #[derive(Debug, Default, Clone, PartialEq)]
+#[expect(clippy::struct_field_names, reason = "the field is the summary paragraph itself")]
 pub struct Summary {
     /// Names accepted for unnamed voices, by label ("Unknown 1").
     pub names: BTreeMap<String, String>,

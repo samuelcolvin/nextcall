@@ -2,6 +2,7 @@
 //! the summary and the transcript.
 
 use chrono::{DateTime, Local, SecondsFormat};
+use std::cmp::Reverse;
 use std::fmt::Write;
 use std::path::PathBuf;
 
@@ -144,7 +145,7 @@ fn rename_labels(text: String, summary: &Summary) -> String {
     let mut body = body.to_owned();
     // "Unknown 12" before "Unknown 1"
     let mut names: Vec<(&String, &String)> = summary.names.iter().collect();
-    names.sort_by_key(|(label, _)| std::cmp::Reverse(label.len()));
+    names.sort_by_key(|(label, _)| Reverse(label.len()));
     for (label, name) in names {
         body = body.replace(label, name);
     }

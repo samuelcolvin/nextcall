@@ -19,7 +19,7 @@ use crate::audio;
 use crate::config::Config;
 use crate::models;
 use crate::sessions::WINDOWS_FILE;
-use crate::speakers::{Program, Timeline, read_log};
+use crate::speakers::{self, Program, Timeline, read_log};
 use crate::stt::mel::SAMPLE_RATE;
 use crate::stt::{Transcriber, language_token};
 
@@ -274,7 +274,7 @@ fn name_voices(
     let turns: Vec<(&str, f64, f64)> = theirs.iter().map(|(t, _)| (t.voice.as_str(), t.start, t.end)).collect();
     let named = timeline.name_voices(&turns);
     // only trusted when the app showed nobody, as it knows who really came
-    let others = my_name.and_then(|me| crate::speakers::without_me(invited, me));
+    let others = my_name.and_then(|me| speakers::without_me(invited, me));
     let only_invited = match others.as_deref() {
         Some([only]) if timeline.others().is_empty() => Some((*only).clone()),
         _ => None,

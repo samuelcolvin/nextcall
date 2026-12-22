@@ -8,8 +8,9 @@ use anyhow::{Context, Result as AnyhowResult};
 use chrono::{DateTime, Local, TimeDelta, Utc};
 use serde::{Deserialize, Serialize};
 use std::fs;
+use std::iter;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::Receiver;
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::Duration;
 use tracing::{error, info, warn};
 
@@ -18,7 +19,7 @@ use crate::gemini::Gemini;
 use crate::menu::{self, Problem};
 use crate::summary::{self, Summary};
 use crate::transcript::{self, Transcript};
-use crate::{audio, git, models, notes, notifications, store};
+use crate::{audio, git, models, notes, notifications, speakers, store};
 
 /// Name of the call window's log within a call's folder.
 pub const WINDOWS_FILE: &str = "windows.jsonl";
@@ -152,10 +153,7 @@ pub fn work(config: &Config, wake: &Receiver<()>) {
             error!("processing calls failed: {err:#}");
         }
         menu::set_problem(Problem::Transcripts, result.is_err());
-        if matches!(
-            wake.recv_timeout(RETRY_EVERY),
-            Err(std::sync::mpsc::RecvTimeoutError::Disconnected)
-        ) {
+        if matches!(wake.recv_timeout(RETRY_EVERY), Err(RecvTimeoutError::Disconnected)) {
             return;
         }
         // one pass covers everything that has arrived
@@ -296,9 +294,9 @@ fn summarise(
     let me = config.my_label();
     let mut people = vec![me.to_owned()];
     // the calendar's spelling of the user's name mustn't look like someone else
-    let invited = crate::speakers::without_me(&meta.attendees, me).unwrap_or_else(|| meta.attendees.iter().collect());
+    let invited = speakers::without_me(&meta.attendees, me).unwrap_or_else(|| meta.attendees.iter().collect());
     for name in transcript.participants.iter().chain(invited) {
-        if !people.iter().any(|known| crate::speakers::same_name(known, name)) {
+        if !people.iter().any(|known| speakers::same_name(known, name)) {
             people.push(name.clone());
         }
     }
@@ -309,7 +307,7 @@ fn summarise(
 fn free_path(repo: &Path, path: &Path) -> PathBuf {
     let stem = path.file_stem().unwrap_or_default().to_string_lossy();
     let numbered = (2..).map(|n| path.with_file_name(format!("{stem}-{n}.md")));
-    let mut candidates = std::iter::once(path.to_owned()).chain(numbered);
+    let mut candidates = iter::once(path.to_owned()).chain(numbered);
     candidates
         .find(|path| !repo.join(path).exists())
         .unwrap_or_else(|| path.to_owned())
@@ -338,10 +336,11 @@ pub fn preview(dir: &Path, config: &Config) -> AnyhowResult<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{env, process};
 
     #[test]
     fn free_paths() {
-        let repo = std::env::temp_dir().join(format!("nextcall-paths-{}", std::process::id()));
+        let repo = env::temp_dir().join(format!("nextcall-paths-{}", process::id()));
         fs::create_dir_all(&repo).unwrap();
         let path = Path::new("call.md");
         assert_eq!(free_path(&repo, path), path);
