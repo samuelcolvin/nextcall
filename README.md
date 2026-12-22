@@ -62,11 +62,13 @@ enabled = true               # until you use the switch in the menu
 keep_audio_days = 7          # audio is deleted this long after its call
 language = "en"              # or ar, de, el, es, fr, it, ja, ko, nl, pl, pt, vi, zh, auto
 
-# Optional: Gemini, for summaries and for short titles in the menu bar
+# Optional: Gemini, for summaries and for short titles in the menu bar. Without a
+# key, calls are still transcribed and pushed. Compare models at pydantic.dev/models
 [gemini]
-model = "gemini-helium"      # Gemini 3 or later
-api_key = "..."              # or the GEMINI_API_KEY environment variable
-# vertex_project = "..."     # instead of a key: Vertex, with your `gcloud` login
+model = "gemini-4-argon"         # writes summaries; Gemini 3 or later
+title_model = "gemini-3.8-flash" # shortens titles for the menu bar
+api_key = "..."                  # or the GEMINI_API_KEY environment variable
+# vertex_project = "..."         # instead of a key: Vertex, with your `gcloud` login
 # vertex_location = "global"
 ```
 

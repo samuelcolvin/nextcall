@@ -7,6 +7,7 @@ use std::fmt;
 use std::fs;
 use std::path::PathBuf;
 
+use crate::gemini::Gemini;
 use crate::{phonon, stt};
 
 /// Contents of `nextcall.toml`. Unknown keys are ignored, so an old config
@@ -51,9 +52,12 @@ pub struct TranscriptsConfig {
 /// The `[gemini]` section. Vertex is used when `vertex_project` is set.
 #[derive(Deserialize, Clone)]
 pub struct GeminiConfig {
-    /// Must support thinking levels, i.e. Gemini 3 or later.
+    /// Writes summaries. Must support thinking levels, i.e. Gemini 3 or later.
     #[serde(default = "default_model")]
     pub model: String,
+    /// Shortens titles for the menu bar; the same requirement applies.
+    #[serde(default = "default_title_model")]
+    pub title_model: String,
     /// Falls back to the `GEMINI_API_KEY` environment variable, which an app
     /// opened from Finder doesn't see.
     pub api_key: Option<String>,
@@ -91,8 +95,15 @@ fn default_language() -> String {
     "en".to_owned()
 }
 
+/// Ranked first for summarising transcripts by https://pydantic.dev/models/select
+/// in December 2026.
 fn default_model() -> String {
-    "gemini-helium".to_owned()
+    "gemini-4-argon".to_owned()
+}
+
+/// The same selector's choice for shortening titles, at a fifth of the price.
+fn default_title_model() -> String {
+    "gemini-3.8-flash".to_owned()
 }
 
 fn default_location() -> String {
@@ -152,6 +163,7 @@ impl fmt::Display for Config {
         }
         match &self.gemini {
             Some(g) if g.vertex_project.is_some() => write!(f, ", gemini: {} on Vertex", g.model),
+            Some(g) if Gemini::from_config(g).is_none() => write!(f, ", gemini: no API key, so no summaries"),
             Some(g) => write!(f, ", gemini: {}", g.model),
             None => write!(f, ", gemini: off"),
         }
@@ -208,14 +220,18 @@ mod tests {
     fn full_config() {
         let config: Config = toml::from_str(
             "ical_url = 'https://x.test/secret'\nmy_name = 'Ana'\n[transcripts]\nrepo = '~/notes'\n\
-             [gemini]\napi_key = 'sesame'\n[speakers]\nmeet_speaking_classes = ['abc']",
+             [gemini]\napi_key = 'sesame'\ntitle_model = 'custom'\n[speakers]\nmeet_speaking_classes = ['abc']",
         )
         .unwrap();
         let transcripts = config.transcripts.as_ref().unwrap();
         assert!(transcripts.enabled);
         assert_eq!(transcripts.keep_audio_days, 7);
         assert!(transcripts.repo().unwrap().is_absolute());
-        assert_eq!(config.gemini.as_ref().unwrap().model, "gemini-helium");
+        let gemini = config.gemini.as_ref().unwrap();
+        assert_eq!(
+            (gemini.model.as_str(), gemini.title_model.as_str()),
+            ("gemini-4-argon", "custom")
+        );
         assert_eq!(config.speakers.meet_speaking_classes, ["abc"]);
         let shown = config.to_string();
         assert!(!shown.contains("secret") && !shown.contains("sesame"), "{shown}");

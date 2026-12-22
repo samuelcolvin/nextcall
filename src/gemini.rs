@@ -29,7 +29,8 @@ enum Auth {
 }
 
 impl Gemini {
-    /// `None` when the config gives neither a Vertex project nor an API key.
+    /// `None` without a Vertex project or an API key. That isn't an error: calls
+    /// are still transcribed and pushed, just without a summary.
     pub fn from_config(config: &GeminiConfig) -> Option<Self> {
         let auth = match &config.vertex_project {
             Some(project) => Auth::Vertex {
@@ -40,6 +41,7 @@ impl Gemini {
                 config
                     .api_key
                     .clone()
+                    .filter(|key| !key.is_empty())
                     .or_else(|| std::env::var("GEMINI_API_KEY").ok())
                     .filter(|key| !key.is_empty())?,
             ),
@@ -47,6 +49,15 @@ impl Gemini {
         Some(Self {
             model: config.model.clone(),
             auth,
+        })
+    }
+
+    /// The same, with the model configured for shortening titles.
+    pub fn for_titles(config: &GeminiConfig) -> Option<Self> {
+        let gemini = Self::from_config(config)?;
+        Some(Self {
+            model: config.title_model.clone(),
+            ..gemini
         })
     }
 
@@ -225,12 +236,12 @@ mod tests {
         let key = Gemini::from_config(&config("api_key = 'k'")).unwrap();
         assert_eq!(
             key.url(),
-            "https://generativelanguage.googleapis.com/v1beta/models/gemini-helium:generateContent"
+            "https://generativelanguage.googleapis.com/v1beta/models/gemini-4-argon:generateContent"
         );
         let vertex = Gemini::from_config(&config("vertex_project = 'p'")).unwrap();
         assert_eq!(
             vertex.url(),
-            "https://aiplatform.googleapis.com/v1/projects/p/locations/global/publishers/google/models/gemini-helium:generateContent"
+            "https://aiplatform.googleapis.com/v1/projects/p/locations/global/publishers/google/models/gemini-4-argon:generateContent"
         );
         let regional = Gemini::from_config(&config("vertex_project = 'p'\nvertex_location = 'europe-west4'")).unwrap();
         assert!(

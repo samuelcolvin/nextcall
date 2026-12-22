@@ -241,14 +241,14 @@ mod tests {
             }],
             open_questions: vec![],
         };
-        let text = render(&meta(), &transcript(), Some((&summary, "gemini-helium")));
+        let text = render(&meta(), &transcript(), Some((&summary, "gemini-4-argon")));
         let (_, rest) = text.split_once("app: ").unwrap();
         assert!(text.starts_with("---\ntitle: \"Weekly sync: Q1\"\nstart: 2026-12-22T10:00:00"));
         assert_eq!(
             rest,
             "Zoom\nattendees: [Priya Shah, Tom Reed]\nspeakers: [Priya Shah, Tom Reed, Unknown 2]\n\
              inferred_speakers:\n  Unknown 1: Tom Reed\ntranscription_model: cohere-transcribe-2.0-nano\n\
-             summary_model: gemini-helium\n---\n\n## Summary\n\nTom Reed confirmed the launch date.\n\n\
+             summary_model: gemini-4-argon\n---\n\n## Summary\n\nTom Reed confirmed the launch date.\n\n\
              ## Decisions\n\n- Launch on the 5th\n\n## Action items\n\n- [ ] **Tom Reed:** Tell the team (Friday)\n\n\
              ## Transcript\n\n**Priya Shah** (00:12): Shall we start with the launch date?\n\n\
              **Tom Reed** (00:18): It still works.\n\n**Unknown 2** (00:24): For me too.\n\n\

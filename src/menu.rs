@@ -74,7 +74,7 @@ pub fn init(config: &Config) {
         last_transcript: None,
         settings: Settings::load(),
         transcribe_default: config.transcripts.as_ref().map(|t| t.enabled),
-        titles: ShortTitles::load(config.gemini.as_ref().and_then(Gemini::from_config)),
+        titles: ShortTitles::load(config.gemini.as_ref().and_then(Gemini::for_titles)),
     };
     *MENU.lock().unwrap_or_else(PoisonError::into_inner) = Some(menu);
     tray::set_menu(menu_model, free_model, menu_action);
