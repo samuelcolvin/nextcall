@@ -126,7 +126,8 @@ fn tray_title(cal: &Cal, now: DateTime<Utc>) -> Cow<'static, str> {
     match until_start {
         // rounded to the nearest minute; only shown within an hour of the start
         Some(until) if until >= TimeDelta::zero() && until <= TimeDelta::hours(1) => {
-            (((until.as_seconds_f32() / 60.0).round() as i32).to_string()).into()
+            // half a minute more, truncated, is the nearest minute
+            (until + TimeDelta::seconds(30)).num_minutes().to_string().into()
         }
         // elapsed minutes truncate (a call 1m59s in "started 1 minute ago",
         // so "-1"); formatted by hand so the first minute shows "-0"
@@ -393,10 +394,7 @@ mod tests {
         // 65 min away: idle cap applies, but the hour-out boundary is never
         // overshot - a later tick at 62 min away sleeps exactly 2 min
         assert_eq!(step(&cal(65), now(), now(), false, None).sleep, DEFAULT_CHECK_INTERVAL);
-        assert_eq!(
-            step(&cal(62), now(), now(), false, None).sleep,
-            Duration::from_secs(2 * 60)
-        );
+        assert_eq!(step(&cal(62), now(), now(), false, None).sleep, Duration::from_mins(2));
         // started 2 min ago: wake at the next minute boundary from start (+3)
         assert_eq!(step(&cal(-2), now(), now(), false, None).sleep, Duration::from_secs(60));
         // waking exactly on a boundary: the 1s floor guards zero-length sleeps

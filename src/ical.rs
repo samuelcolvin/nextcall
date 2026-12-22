@@ -1,8 +1,12 @@
+//! The calendar: downloads the iCal feed, expands repeating events and picks the
+//! next call with a video link.
+
 use chrono::{DateTime, TimeDelta, TimeZone, Utc};
 use chrono_tz::Tz;
 use ical::IcalParser;
 use ical::parser::ical::component::IcalEvent;
 use ical::property::Property;
+use reqwest::blocking;
 use std::collections::HashMap;
 use std::fmt;
 use std::io::BufReader;
@@ -172,12 +176,12 @@ impl CalendarFeed {
 
 /// Downloads the feed and expands it into candidate occurrences.
 fn fetch_candidates(url: &str, now: DateTime<Utc>) -> Result<Vec<NextEvent>, CalendarError> {
-    let response = reqwest::blocking::get(url).map_err(|e| CalendarError::NetworkError(e.to_string()))?;
+    let response = blocking::get(url).map_err(|e| CalendarError::NetworkError(e.to_string()))?;
 
     let status = response.status();
     if !status.is_success() {
         let status_text = response.text().unwrap_or_default();
-        return Err(CalendarError::HttpStatus(format!("{status}: {status_text}",)));
+        return Err(CalendarError::HttpStatus(format!("{status}: {status_text}")));
     }
 
     let content = response
@@ -331,7 +335,7 @@ fn extract_datetime_property(event: &IcalEvent, name: &str) -> Option<DateTime<U
     });
 
     // Clean the datetime string
-    let cleaned = value.replace("-", "").replace(":", "");
+    let cleaned = value.replace(['-', ':'], "");
 
     // Handle timezone-aware datetime
     if let Some(tz_name) = tzid {
@@ -390,7 +394,7 @@ fn unescape_text(s: &str) -> String {
     while let Some(c) = chars.next() {
         if c == '\\' {
             match chars.next() {
-                Some('n') | Some('N') => out.push('\n'),
+                Some('n' | 'N') => out.push('\n'),
                 // covers `\,` `\;` `\\`; an invalid escape keeps the char
                 Some(escaped) => out.push(escaped),
                 None => out.push('\\'),

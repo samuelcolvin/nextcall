@@ -1,7 +1,11 @@
+//! Speaks announcements with Phonon or the macOS `say` command, after rewriting
+//! calendar shorthand that voices mispronounce.
+
 use anyhow::Result as AnyhowResult;
 use regex::Regex;
 use rodio::buffer::SamplesBuffer;
 use rodio::{OutputStreamBuilder, Sink};
+use std::borrow::Cow;
 use std::process::Command;
 use std::sync::LazyLock;
 use std::thread;
@@ -25,6 +29,7 @@ fn should_stop() -> bool {
 /// Rewrite rules making calendar-title shorthand pronounceable, applied in
 /// order (`w/` must precede the bare-slash rule). Spoken text only — the
 /// notification and tray keep the literal title.
+#[expect(clippy::unwrap_used, reason = "constant patterns, which the tests compile")]
 static TTS_RULES: LazyLock<[(Regex, &'static str); 9]> = LazyLock::new(|| {
     [
         // strip quotes: the spoken message wraps the summary in its own
@@ -55,7 +60,7 @@ static TTS_RULES: LazyLock<[(Regex, &'static str); 9]> = LazyLock::new(|| {
 pub fn tts_friendly(summary: &str) -> String {
     let mut text = summary.to_string();
     for (regex, replacement) in TTS_RULES.iter() {
-        if let std::borrow::Cow::Owned(replaced) = regex.replace_all(&text, *replacement) {
+        if let Cow::Owned(replaced) = regex.replace_all(&text, *replacement) {
             text = replaced;
         }
     }

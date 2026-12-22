@@ -13,5 +13,6 @@ unsafe extern "C" {
 /// Foot-gun: any capture counts (dictation, voice memos), not just call apps.
 pub fn in_call() -> bool {
     // camera first: the stronger signal, and short-circuits the mic check
+    // SAFETY: both take no arguments and only query the system
     unsafe { camera_is_active() || microphone_is_active() }
 }

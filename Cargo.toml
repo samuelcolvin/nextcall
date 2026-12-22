@@ -2,6 +2,8 @@
 name = "nextcall"
 version = "0.1.0"
 edition = "2024"
+license = "MIT"
+publish = false
 
 [dependencies]
 ical = "0.11.0"
@@ -10,7 +12,8 @@ serde_json = "1.0"
 chrono = "0.4"
 chrono-tz = "0.10"
 anyhow = "1.0.100"
-rodio = "0.21.1"
+# playback only: we have samples, and the decoders are MPL-licensed
+rodio = { version = "0.21.1", default-features = false, features = ["playback"] }
 serde = { version = "1.0", features = ["derive"] }
 toml = "0.8"
 tracing = "0.1"
@@ -26,6 +29,10 @@ sha2 = "0.10"
 # Compiles the Objective-C helpers in src/native/ (see build.rs).
 cc = "1"
 
+# applies the tables below; without this line cargo ignores them
+[lints]
+workspace = true
+
 [workspace.lints.rustdoc]
 invalid_codeblock_attributes = "allow"
 
@@ -33,6 +40,10 @@ invalid_codeblock_attributes = "allow"
 dbg_macro = "warn"
 use_self = "warn"
 allow_attributes = "warn"
+allow_attributes_without_reason = "warn"
+unwrap_used = "warn"
+print_stdout = "warn"
+print_stderr = "warn"
 undocumented_unsafe_blocks = "warn"
 redundant_clone = "warn"
 absolute_paths = "warn"

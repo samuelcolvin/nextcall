@@ -1,0 +1,29 @@
+# cargo deny check: advisories, bans, licenses, sources
+
+[graph]
+all-features = true
+targets = ["aarch64-apple-darwin", "x86_64-apple-darwin"]
+
+[advisories]
+version = 2
+yanked = "deny"
+# only direct dependencies: we can't replace the others
+unmaintained = "workspace"
+ignore = [
+    { id = "RUSTSEC-2026-0543", reason = "chrono: unmaintained, but rrule's API uses it" },
+    { id = "RUSTSEC-2026-0555", reason = "chrono-tz: unmaintained, but rrule's API uses it" },
+]
+
+[bans]
+multiple-versions = "allow"
+wildcards = "deny"
+
+[licenses]
+version = 2
+# compatible with shipping an MIT app
+allow = ["MIT", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "Unicode-3.0", "Zlib"]
+confidence-threshold = 0.9
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

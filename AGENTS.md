@@ -1,38 +1,88 @@
-# CLAUDE.md
+# Agent instructions
 
-This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+This file gives agents the commands, architecture and rules for working in this repository.
+Correct anything here that your change makes out of date, in the same change.
 
 ## Project Overview
 
 Nextcall is a macOS menu bar application written in Rust that monitors your calendar for upcoming video calls and provides timely notifications. It displays a countdown in the system tray and sends alerts when meetings are about to start or are already in progress. Notifications use both system Notifications and audio announcement.
 
-### Docstrings and comments.
+## Commands
 
-IMPORTANT: every struct, enum and function should have an concise docstring to
-explain what it does and why; and any considerations or potential foot-guns of using that type.
+```bash
+cargo build          # build the development version
+make format          # cargo fmt
+make lint            # check formatting, clippy on all targets with -D warnings, and cargo deny
+make test            # cargo test
+make all             # format, lint and test
+./build.sh           # build nextcall_dev.app; notifications don't work from the bare binary
+```
 
-The only exception is trait implementation methods where a docstring is not necessary if the method is self-explanatory.
+Run `make format` and `make lint` after every Rust change, and `make test` before finishing.
+`make lint` needs `cargo install cargo-deny`.
 
-It's important that docstrings cover the motivation and primary usage patterns of code, not just the simple "what it does".
+## Working on a task
 
-Similarly, you should add comments to code, especially if the code is complex or esoteric.
+- When the user asks a question, answer it rather than treating it as an instruction to change code.
+- If a task seems to need a feature, option or dependency the user did not ask for, ask before adding it.
+- The repository is public. Never put real names, meeting titles, calendar URLs or keys in code, tests, commits or
+  pull requests; make up names for tests.
+- Never log a secret or the calendar URL. Only its host is shown.
 
-Comments and field docstrings should almost never be more than 3 lines, mostly 1 line. Function and struct docstrings should be concise, generally <= 5 lines.
+## Code style
 
-Only add examples to docstrings of public functions and structs, examples should be <=8 lines, if the example is more, remove it.
+Prefer expressions: end a function or block in one `if` or `match` that yields the value, not an early `return`
+followed by a tail.
 
-If you add example code to docstrings, it must be run in tests. NEVER add examples that are ignored.
+```rust
+// prefer
+if cond { a } else { b }
 
-If you encounter a comment or docstring that's out of date - you MUST update it to be correct.
+// over
+if cond {
+    return a;
+}
+b
+```
 
-Similarly, if you encounter code that has no docstrings or comments, or they are minimal, you should add more detail.
+This matters most for long `if … else if … else` chains. Use an early `return` where it makes the control flow simpler,
+such as guard clauses at the top of a function, `let … else`, or inside a loop.
 
-Always use single back-ticks in python docstrings - they should be markdown, not rst!
+Avoid needless allocation: return `&str` or `Cow<str>` when the caller doesn't need a `String`, and don't `clone` or
+`format!` a value only to read it. Keep the copy if avoiding it makes the code harder to follow.
 
-NOTE: COMMENTS AND DOCSTRINGS ARE EXTREMELY IMPORTANT TO THE LONG TERM HEALTH OF THE PROJECT.
+Clippy's `pedantic` group and the lints in `Cargo.toml` are errors in `make lint`:
 
-NOTE: COMMENTS AND DOCSTRINGS SHOULD BE CONCISE - EXCESSIVELY VERBOSE DOCSTRINGS MAKE THE CODE HARDER TO READ AND MAINTAIN!
+- Silence a lint with `#[expect(lint, reason = "...")]` on the smallest item, never `#[allow]`.
+- No `unwrap` outside tests: return an error, or use `expect` with a message saying why it can't fail.
+- Log with `tracing`, not `println!` or `eprintln!`.
+- Import what you use: at most one module in a path, `fs::read` rather than `std::fs::read`.
 
+Every `unsafe` block has a `// SAFETY:` comment saying why it is sound. Keep `unsafe` in the thin modules that wrap
+`src/native/`, so the rest of the code is safe Rust.
+
+## Docstrings and comments
+
+- Every file starts with a `//!` module doc saying what it contains.
+- Every struct, enum and function has a docstring: what it is for, how it is used, and any foot-gun. Self-explanatory
+  trait implementation methods don't need one.
+- Don't restate the signature. Add an `# Arguments` section only when the parameters need explaining.
+- Function and struct docstrings are at most about 5 lines. Comments and field docstrings are 1 line, 3 at most.
+- Comment code that is complex or surprising.
+- Only public items get examples, of at most 8 lines, and they must run as tests. Never add an ignored example.
+- Correct an outdated comment or docstring when you find one, and add missing ones.
+
+## Testing
+
+- Include a regression test with every behaviour change and bug fix.
+- Keep decisions in pure functions that take the time and state as arguments, as `logic::step` does, so tests need no
+  clock, network or macOS API.
+- Unit tests go in `mod tests` at the end of the file they test.
+- Tests must pass on a CI machine: no network, microphone, calendar or permissions.
+- The Objective-C code has no tests. After changing it, or anything the menu shows, run `./build.sh` and check the
+  real app.
+
+CI (`.github/workflows/ci.yml`) runs `make lint` and `make test` on macOS for every pull request.
 
 ## Configuration
 
@@ -47,28 +97,13 @@ voice = "Freya"      # Optional Phonon voice (any Gradium catalog name), this is
 say = false          # Optional, true forces the macOS `say` command
 ```
 
-## Building and Check
-
-```bash
-# Build the development version
-cargo build
-
-# Format code
-make format
-
-# Lint code
-make lint
-```
-
-**ALWASY RUN `make lint` AT EVERY STAGE TO ENSURE CODE QUALITY**
-
 ## Architecture
 
 All macOS interaction is implemented in Objective-C (`src/native/*.m`), exposed to Rust as plain C functions and compiled into the cargo build by `build.rs` via the `cc` crate. Only C types (UTF-8 strings, bools, and one plain function pointer for the "Check audio" callback) cross the boundary. Rust modules (`notifications.rs`, `activity.rs`, `tray.rs`) are thin FFI wrappers.
 
 ### Main Entry Point (`src/main.rs`)
 The main thread runs the AppKit event loop (`tray::run`, never returns; the "Quit" menu item terminates the process). Before that it loads config, registers for notifications, and spawns the background loop, which is almost stateless — its only state is the `CalendarFeed` cache and the previous tick's timestamp:
-1. Ask the feed for the calendar (cached; network at most once per TTL), ~10s before the scheduled tick so fetch latency never delays an alert
+1. Ask the feed for the calendar (cached; network at most once per TTL), ~20s before the scheduled tick so fetch latency never delays an alert
 2. Read the tray's dismiss toggle and call activity (camera or mic in use), then let the pure `logic::step(cal, now, prev_tick, in_call, dismissed)` decide display, status, alert and sleep
 3. Apply the side effects (tray, notification + speech) and sleep until the next tick (wall-clock deadlines, so system sleep and blocking speech don't skew the schedule)
 

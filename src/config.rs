@@ -1,5 +1,8 @@
+//! The configuration file, `nextcall.toml`: finding, parsing and logging it.
+
 use anyhow::{Context, Result};
 use serde::Deserialize;
+use std::env;
 use std::fmt;
 use std::fs;
 use std::path::PathBuf;
@@ -38,33 +41,28 @@ impl fmt::Display for Config {
     }
 }
 
+/// The user's home directory. Errors if `HOME` isn't set.
 pub fn home() -> Result<String> {
-    std::env::var("HOME").context("Failed to get HOME environment variable")
+    env::var("HOME").context("Failed to get HOME environment variable")
 }
 
 /// Returns the path to the config file (nextcall.toml)
 /// Checks current working directory first, then home directory
 fn get_config_path() -> Result<Option<PathBuf>> {
-    // Check current working directory first
     let cwd_config = PathBuf::from("nextcall.toml");
     if cwd_config.exists() {
-        return Ok(Some(cwd_config));
+        Ok(Some(cwd_config))
+    } else {
+        let home_config = PathBuf::from(home()?).join("nextcall.toml");
+        Ok(home_config.exists().then_some(home_config))
     }
-
-    let home_config = PathBuf::from(home()?).join("nextcall.toml");
-    if home_config.exists() {
-        return Ok(Some(home_config));
-    }
-
-    Ok(None)
 }
 
 /// Loads the configuration from nextcall.toml
 /// Returns None if the config file doesn't exist
 pub fn get_config() -> Result<Option<Config>> {
-    let config_path = match get_config_path()? {
-        Some(path) => path,
-        None => return Ok(None),
+    let Some(config_path) = get_config_path()? else {
+        return Ok(None);
     };
 
     let contents = fs::read_to_string(&config_path).context("Failed to read config file")?;
