@@ -2,18 +2,33 @@
 //! and the menu bar on the main thread.
 
 mod activity;
+mod audio;
+mod calls;
 mod config;
+mod gemini;
+mod git;
 mod ical;
 mod logic;
+mod menu;
+mod models;
+mod notes;
 mod notifications;
 mod phonon;
 mod power;
 mod say;
+mod sessions;
+mod short_title;
+mod speakers;
+mod store;
+mod stt;
+mod summary;
+mod transcript;
 mod tray;
 
-use anyhow::Result as AnyhowResult;
+use anyhow::{Context, Result as AnyhowResult};
 use chrono::{DateTime, TimeDelta, Utc};
 use std::fs::OpenOptions;
+use std::path::Path;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self, sleep};
@@ -80,11 +95,53 @@ fn fatal(subtitle: &str, message: &str) -> ! {
     process::exit(1);
 }
 
+/// `nextcall process <folder>`: transcribes a recorded call again and prints the
+/// Markdown, saving nothing. For trying out a fix on calls whose audio is still
+/// there. Uses Gemini if it's configured.
+fn process_command(folder: &str) -> AnyhowResult<()> {
+    let config = config::get_config()?.context("nextcall.toml not found")?;
+    println!("{}", sessions::preview(Path::new(folder), &config)?);
+    Ok(())
+}
+
+/// Starts the threads that record calls and write their transcripts, if a
+/// transcripts repo is configured.
+fn start_transcripts(config: &config::Config) {
+    if config.transcripts.is_none() {
+        return;
+    }
+    let (finished, wake) = std::sync::mpsc::channel();
+    let worker_config = config.clone();
+    std::thread::spawn(move || sessions::work(&worker_config, &wake));
+    let config = config.clone();
+    std::thread::spawn(move || {
+        sessions::recover();
+        // pick up what was recovered
+        let _ = finished.send(());
+        if menu::should_ask_permissions() {
+            audio::request_permissions();
+            speakers::ask_for_accessibility();
+        }
+        calls::run(&config, &finished);
+    });
+}
+
 fn main() {
     #[expect(clippy::print_stderr, reason = "there is no log to write to")]
     match init_logging() {
         Ok(log_path) => tray::set_log_path(&log_path),
         Err(e) => eprintln!("Failed to initialize logging: {e}"),
+    }
+
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if let [command, folder] = args.as_slice()
+        && command == "process"
+    {
+        if let Err(err) = process_command(folder) {
+            error!("{err:#}");
+            std::process::exit(1);
+        }
+        return;
     }
 
     info!("Nextcall starting up");
@@ -100,7 +157,7 @@ fn main() {
                 "Create ~/nextcall.toml to configure Nextcall",
             );
         }
-        Err(err) => fatal("ERROR", &err.to_string()),
+        Err(err) => fatal("ERROR", &format!("{err:#}")),
     };
 
     info!("Configuration loaded: {config}");
@@ -114,6 +171,8 @@ fn main() {
     // plain C fn so it reads it from a static rather than a closure
     let _ = VOICE.set(config.speech_voice().map(str::to_owned));
     tray::set_check_audio(check_audio);
+    menu::init(&config);
+    start_transcripts(&config);
 
     // Calendar polling and alerting run off the main thread so the AppKit run
     // loop below is never blocked by network requests.
@@ -195,7 +254,8 @@ fn background(config: &config::Config) -> AnyhowResult<()> {
         // failures surface as the tray's warning icon (self-clearing on the
         // next successful fetch) plus a log entry — not a notification
         let fetch_error = feed.fetch(Utc::now());
-        tray::set_warning(fetch_error);
+        menu::set_problem(menu::Problem::Calendar, fetch_error);
+        menu::set_events(feed.events());
         sleep_until(scheduled);
 
         let now = Utc::now();
@@ -215,8 +275,7 @@ fn background(config: &config::Config) -> AnyhowResult<()> {
         }
         let in_call = activity::in_call();
         let step = logic::step(&cal, now, prev_tick, in_call, dismissed);
-        tray::set_status(&step.status);
-        tray::set_title(&step.title);
+        menu::set_next_call(&step.title, cal.next_call.as_ref().map(|e| e.summary.as_str()));
         // arm the menu's Dismiss item with the call it would act on
         // (0 disables it: no upcoming call) and expire a stale dismissal
         tray::set_dismiss_target(cal.next_call.as_ref().map_or(0, |e| e.start_time.timestamp()));

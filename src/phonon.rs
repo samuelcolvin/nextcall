@@ -8,20 +8,14 @@ use anyhow::{Context, Result as AnyhowResult, anyhow, bail};
 use ptts::checkpoint::{Checkpoint, ResolveOptions};
 use ptts::preprocess::{Lang, Normalize};
 use ptts::synth::{DeviceKind, Quant, SpeechOptions};
-use reqwest::blocking::Client;
 use serde::Deserialize;
-use sha2::{Digest, Sha256};
-use std::collections::HashMap;
-use std::fmt::Write as _;
-use std::fs;
-use std::io::{self, Write};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{LazyLock, Mutex};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 use tracing::{error, info};
 
-use crate::config;
+use crate::{config, models};
 
 /// Voice used when `nextcall.toml` doesn't set one: a young British voice
 /// (the same default as `sayn`).
@@ -65,16 +59,6 @@ static VOICES: LazyLock<Vec<Voice>> = LazyLock::new(|| {
     include_str!("voices.jsonl")
         .lines()
         .map(|line| serde_json::from_str(line).expect("embedded voices.jsonl is valid"))
-        .collect()
-});
-
-/// SHA-256 per `<repo>/<file>` for the pinned model and voice revisions,
-/// embedded at build time so a compromised server can't swap files.
-static CHECKSUMS: LazyLock<HashMap<&'static str, &'static str>> = LazyLock::new(|| {
-    include_str!("checksums.txt")
-        .lines()
-        .filter(|line| !line.starts_with('#'))
-        .filter_map(|line| line.split_once("  ").map(|(sha, path)| (path, sha)))
         .collect()
 });
 
@@ -145,53 +129,14 @@ pub fn prefetch(voice: &str) {
 fn download_missing(voice: &str) -> AnyhowResult<()> {
     let dir = model_dir()?;
     for file in CHECKPOINT_FILES {
-        fetch(REPO, file, &dir.join(file))?;
+        models::fetch(REPO, REVISION, file, &dir.join(file))?;
     }
-    fetch(VOICES_REPO, &find_voice(voice)?.filename, &voice_path(voice)?)
-}
-
-/// Downloads `file` from `repo` (at its pinned revision) to `dest` unless it's
-/// already there, via a `.part` file renamed on success, so an interrupted
-/// download never looks complete. The SHA-256 is checked while streaming; on a
-/// mismatch the file is deleted. Anonymous: a stale HF token would 401.
-fn fetch(repo: &str, file: &str, dest: &Path) -> AnyhowResult<()> {
-    if dest.exists() {
-        return Ok(());
-    }
-    let expected = CHECKSUMS
-        .get(format!("{repo}/{file}").as_str())
-        .ok_or_else(|| anyhow!("no checksum for {repo}/{file}"))?;
-    let revision = if repo == REPO { REVISION } else { VOICES_REVISION };
-    let url = format!("https://huggingface.co/{repo}/resolve/{revision}/{file}");
-    info!("downloading {url}");
-    let start = Instant::now();
-    if let Some(parent) = dest.parent() {
-        fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
-    }
-    let client = Client::builder()
-        .connect_timeout(Duration::from_secs(30))
-        .timeout(Duration::from_secs(600))
-        .build()?;
-    let mut response = client.get(&url).send()?.error_for_status()?;
-    let part = dest.with_extension("part");
-    let mut out = HashingWriter {
-        inner: fs::File::create(&part)?,
-        hasher: Sha256::new(),
-    };
-    let bytes = response.copy_to(&mut out)?;
-    let actual = hex(&out.hasher.finalize());
-    drop(out.inner);
-    if actual != *expected {
-        let _ = fs::remove_file(&part);
-        bail!("checksum mismatch for {file}: expected sha256 {expected}, got {actual}");
-    }
-    fs::rename(&part, dest)?;
-    info!(
-        "downloaded {file}: {:.1} MB in {:.1?}",
-        bytes as f64 / 1e6,
-        start.elapsed()
-    );
-    Ok(())
+    models::fetch(
+        VOICES_REPO,
+        VOICES_REVISION,
+        &find_voice(voice)?.filename,
+        &voice_path(voice)?,
+    )
 }
 
 /// The catalog voice called `name`, ignoring case.
@@ -220,37 +165,10 @@ fn voice_path(voice: &str) -> AnyhowResult<PathBuf> {
     Ok(dir.join(&find_voice(voice)?.filename))
 }
 
-/// Writes through to `inner` while hashing everything written.
-struct HashingWriter<W> {
-    inner: W,
-    hasher: Sha256,
-}
-
-impl<W: Write> Write for HashingWriter<W> {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        let n = self.inner.write(buf)?;
-        self.hasher.update(&buf[..n]);
-        Ok(n)
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        self.inner.flush()
-    }
-}
-
-/// Lowercase hex encoding, as `shasum` prints.
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().fold(String::with_capacity(bytes.len() * 2), |mut out, b| {
-        let _ = write!(out, "{b:02x}");
-        out
-    })
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{CHECKPOINT_FILES, CHECKSUMS, DEFAULT_VOICE, HashingWriter, REPO, VOICES, find_voice, hex};
-    use sha2::{Digest, Sha256};
-    use std::io::Write;
+    use super::{CHECKPOINT_FILES, DEFAULT_VOICE, REPO, VOICES, find_voice};
+    use crate::models::CHECKSUMS;
 
     /// Every catalog voice and every checkpoint file we fetch has a checksum.
     #[test]
@@ -274,20 +192,5 @@ mod tests {
         assert_eq!(find_voice("freya").unwrap().name, "Freya");
         assert!(find_voice("bm_daniel").is_err());
         assert!(find_voice("../../etc/passwd").is_err());
-    }
-
-    /// The writer hashes exactly what it writes.
-    #[test]
-    fn hashing_writer() {
-        let mut w = HashingWriter {
-            inner: Vec::new(),
-            hasher: Sha256::new(),
-        };
-        w.write_all(b"abc").unwrap();
-        assert_eq!(w.inner, b"abc");
-        assert_eq!(
-            hex(&w.hasher.finalize()),
-            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
-        );
     }
 }

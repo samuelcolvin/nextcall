@@ -7,9 +7,9 @@ publish = false
 
 [dependencies]
 ical = "0.11.0"
-reqwest = { version = "0.12.23", features = ["blocking"] }
+reqwest = { version = "0.12", features = ["blocking", "json"] }
 serde_json = "1.0"
-chrono = "0.4"
+chrono = { version = "0.4", features = ["serde"] }
 chrono-tz = "0.10"
 anyhow = "1.0.100"
 # playback only: we have samples, and the decoders are MPL-licensed
@@ -24,6 +24,20 @@ regex = "1"
 ptts = { version = "0.8.1", features = ["hf"] }
 # SHA-256 checks on model downloads
 sha2 = "0.10"
+# Separates the voices in a call, on Core ML
+speakrs = { version = "0.8.1", default-features = false, features = ["coreml"] }
+# WebRTC's echo canceller in Rust: removes the other side from the microphone
+sonora-aec3 = "0.3.0"
+# WAV files for call recordings
+hound = "3.5.1"
+# Speech-to-text: fp16 tensors, the FFT for its features, and Core ML bindings
+half = "2.7.1"
+realfft = "3.5.1"
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSDictionary", "NSError", "NSString", "NSURL", "NSValue"] }
+objc2-core-ml = { version = "0.3", default-features = false, features = ["std", "MLModel", "MLModelConfiguration", "MLMultiArray", "MLFeatureValue", "MLFeatureProvider", "MLDictionaryFeatureProvider", "MLPredictionOptions"] }
+# Counts characters as people do, for short titles
+unicode-segmentation = "1.14.0"
 
 [build-dependencies]
 # Compiles the Objective-C helpers in src/native/ (see build.rs).

@@ -3,7 +3,7 @@
 //!
 //! This module is a thin C FFI wrapper: only UTF-8 C strings cross the
 //! boundary. Foot-gun: notifications require running from a signed `.app`
-//! bundle with a `CFBundleIdentifier` - they do nothing from a bare binary.
+//! bundle with a `CFBundleIdentifier` - starting them from a bare binary crashes.
 
 use std::ffi::{CString, c_char};
 use std::ptr;

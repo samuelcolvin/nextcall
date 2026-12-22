@@ -24,6 +24,10 @@ dev:
 install-hooks:
 	uvx prek install --install-hooks
 
+.PHONY: signing-cert  ## Create the local signing certificate (once per Mac), so macOS remembers permissions
+signing-cert:
+	./signing-cert.sh
+
 .PHONY: format  ## Format the Rust code
 format:
 	cargo fmt

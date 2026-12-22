@@ -1,23 +1,27 @@
 //! Menu bar status item, backed by the ObjC implementation in
 //! `src/native/tray.m` (AppKit `NSStatusItem`).
 //!
-//! The countdown is plain text (the idle "..." renders as the logo glyph);
-//! the menu has a status line plus "Dismiss" (toggles to "Revert dismiss"),
-//! "View Log", "Check audio", "About Nextcall" and "Quit". The tray owns the
-//! dismiss toggle; Rust polls [`dismissed_ts`] each tick. "Check audio" is
-//! the one item that calls back into Rust, via [`set_check_audio`].
+//! The menu bar text comes from [`crate::menu`] (the idle "..." renders as the
+//! logo alone). The menu is rebuilt each time it opens: today's calls and the
+//! transcript switches from the JSON [`set_menu`]'s callback returns, plus fixed
+//! items. The tray owns the dismiss toggle; Rust polls [`dismissed_ts`] each tick.
 
 use std::ffi::{CString, c_char};
 
 unsafe extern "C" {
     fn tray_run();
     fn tray_set_title(title: *const c_char);
-    fn tray_set_status(status: *const c_char);
     fn tray_set_log_path(path: *const c_char);
     fn tray_set_check_audio(callback: extern "C" fn());
     fn tray_set_dismiss_target(start_ts: i64);
     fn tray_dismissed_ts() -> i64;
     fn tray_set_warning(warning: bool);
+    fn tray_set_recording(recording: bool);
+    fn tray_set_menu(
+        model: extern "C" fn() -> *mut c_char,
+        free_model: extern "C" fn(*mut c_char),
+        action: extern "C" fn(*const c_char),
+    );
 }
 
 /// Creates the status item and runs the AppKit event loop. Never returns:
@@ -44,14 +48,6 @@ pub fn set_log_path(path: &str) {
 pub fn set_check_audio(callback: extern "C" fn()) {
     // SAFETY: a plain function pointer, valid for the life of the program
     unsafe { tray_set_check_audio(callback) }
-}
-
-/// Updates the status line at the top of the tray menu (e.g. "Next: standup
-/// at 14:00"). Thread-safe like [`set_title`].
-pub fn set_status(status: &str) {
-    let Ok(status) = CString::new(status) else { return };
-    // SAFETY: a valid C string, which the tray copies before returning
-    unsafe { tray_set_status(status.as_ptr()) }
 }
 
 /// Arms the menu's "Dismiss" item with the current call's start unix time
@@ -84,7 +80,25 @@ pub fn set_warning(warning: bool) {
     unsafe { tray_set_warning(warning) }
 }
 
-/// Sets the menu bar text (e.g. "5", "-2", "..."). The tray renders the idle
+/// Shows the microphone icon while a call is being recorded. Thread-safe like
+/// [`set_title`].
+pub fn set_recording(recording: bool) {
+    unsafe { tray_set_recording(recording) }
+}
+
+/// Connects the menu to its content. `model` returns the JSON to show and runs on
+/// the main thread each time the menu opens, so it must be quick; `free_model`
+/// releases that string; `action` receives the name of a clicked switch. None of
+/// them may panic. Call once at startup. Thread-safe.
+pub fn set_menu(
+    model: extern "C" fn() -> *mut c_char,
+    free_model: extern "C" fn(*mut c_char),
+    action: extern "C" fn(*const c_char),
+) {
+    unsafe { tray_set_menu(model, free_model, action) }
+}
+
+/// Sets the menu bar text (e.g. "Ana 1:1, 5m", "-2", "..."). The tray renders the idle
 /// "..." as the logo glyph rather than literal text. Thread-safe: the update
 /// is dispatched to the main queue, and is queued if called before [`run`].
 pub fn set_title(title: &str) {

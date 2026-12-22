@@ -10,13 +10,23 @@ fn main() {
         .file("src/native/microphone.m")
         .file("src/native/tray.m")
         .file("src/native/power.m")
+        .file("src/native/recorder.m")
+        .file("src/native/callwindow.m")
         .flag("-fobjc-arc")
         .compile("native");
 
     // rustc drives the final link, so it won't add these automatically the way
     // clang does when it links .m files itself.
     println!("cargo:rustc-link-lib=objc");
-    for framework in ["Foundation", "AppKit", "UserNotifications", "CoreMediaIO", "CoreAudio"] {
+    for framework in [
+        "Foundation",
+        "AppKit",
+        "ApplicationServices",
+        "AVFoundation",
+        "UserNotifications",
+        "CoreMediaIO",
+        "CoreAudio",
+    ] {
         println!("cargo:rustc-link-lib=framework={framework}");
     }
 }

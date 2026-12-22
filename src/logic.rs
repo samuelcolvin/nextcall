@@ -5,7 +5,7 @@
 
 use crate::ical::{Cal, NEXT_MAX_AGE_MINUTES, NextEvent};
 use crate::{notifications, say};
-use chrono::{DateTime, TimeDelta, Timelike, Utc};
+use chrono::{DateTime, TimeDelta, TimeZone, Timelike, Utc};
 use std::{borrow::Cow, time::Duration};
 use tracing::{error, info};
 
@@ -18,8 +18,6 @@ pub struct Step {
     /// Menu bar text: minutes until the next call ("5") or since its start
     /// ("-2"), or "..." when nothing is within the countdown hour.
     pub title: Cow<'static, str>,
-    /// Text for the status line at the top of the tray menu.
-    pub status: String,
     /// An alert due this tick: the event and whole minutes since its start.
     pub alert: Option<(NextEvent, i64)>,
     /// How long to sleep until the next tick.
@@ -40,7 +38,6 @@ pub fn step(
 ) -> Step {
     Step {
         title: tray_title(cal, now),
-        status: status_line(cal, now),
         alert: pending_alert(cal, now, prev_tick, in_call, dismissed),
         sleep: sleep_duration(cal, now),
     }
@@ -136,16 +133,64 @@ fn tray_title(cal: &Cal, now: DateTime<Utc>) -> Cow<'static, str> {
     }
 }
 
-/// One-line summary of the calendar state, shown at the top of the tray menu.
-fn status_line(cal: &Cal, now: DateTime<Utc>) -> String {
-    let local_start = |e: &NextEvent| e.start_time.with_timezone(&chrono::Local).format("%H:%M");
-    match cal.next_call {
-        Some(ref event) if event.start_time <= now => {
-            format!("In progress: {} (started {})", event.summary, local_start(event))
-        }
-        Some(ref event) => format!("Next: {} at {}", event.summary, local_start(event)),
-        None => "No upcoming calls".to_string(),
+/// The menu bar text: a short title and the countdown ("Weekly sync, 17m"), or
+/// the bare countdown without a title. "..." (idle) stays as it is, because the
+/// tray draws it as the logo.
+pub fn menu_bar_text(countdown: &str, short_title: Option<&str>) -> String {
+    match short_title {
+        Some(title) if countdown != "..." => format!("{title}, {countdown}m"),
+        _ => countdown.to_owned(),
     }
+}
+
+/// The calls to list in the tray menu.
+#[derive(Debug, Default, PartialEq)]
+pub struct CallList<'a> {
+    /// Calls between their start and end time.
+    pub now: Vec<&'a NextEvent>,
+    /// Calls still to start before midnight.
+    pub today: Vec<&'a NextEvent>,
+}
+
+/// Picks the calls the menu lists from all known ones, earliest first. "Today"
+/// ends at midnight in `tz`, the user's time zone. All-day events are left out.
+pub fn call_list<'a, Tz: TimeZone>(events: &'a [NextEvent], now: DateTime<Utc>, tz: &Tz) -> CallList<'a> {
+    let today = now.with_timezone(tz).date_naive();
+    let mut events: Vec<&NextEvent> = events.iter().filter(|e| !e.all_day).collect();
+    events.sort_by(|a, b| (a.start_time, &a.summary).cmp(&(b.start_time, &b.summary)));
+    // the same call can be in the feed twice, e.g. once per calendar
+    events.dedup_by(|a, b| (a.start_time, &a.summary, &a.video_link) == (b.start_time, &b.summary, &b.video_link));
+    let mut list = CallList::default();
+    for event in events {
+        if event.start_time > now {
+            if event.start_time.with_timezone(tz).date_naive() == today {
+                list.today.push(event);
+            }
+        } else if event.end_time > now {
+            list.now.push(event);
+        }
+    }
+    list
+}
+
+/// A call's time as the menu shows it: "11 - 11:45am", "11:30am - 12:15pm".
+pub fn time_range<Tz: TimeZone>(start: DateTime<Utc>, end: DateTime<Utc>, tz: &Tz) -> String {
+    let (start, end) = (start.with_timezone(tz), end.with_timezone(tz));
+    let clock = |t: &DateTime<Tz>| {
+        let (_, hour) = t.hour12();
+        match t.minute() {
+            0 => hour.to_string(),
+            minute => format!("{hour}:{minute:02}"),
+        }
+    };
+    let suffix = |t: &DateTime<Tz>| if t.hour12().0 { "pm" } else { "am" };
+    // say am/pm once when both ends share it
+    let first = if suffix(&start) == suffix(&end) {
+        ""
+    } else {
+        suffix(&start)
+    };
+    format!("{}{first} - {}{}", clock(&start), clock(&end), suffix(&end))
 }
 
 /// How long to sleep until the next instant the loop must act on: the next
@@ -202,7 +247,7 @@ fn istrip<'a>(s: &'a str, prefix: &str) -> &'a str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::TimeZone;
+    use chrono::FixedOffset;
 
     /// Pinned reference time: 09:08:00 UTC.
     fn now() -> DateTime<Utc> {
@@ -213,7 +258,10 @@ mod tests {
     fn event(minutes_from_now: i64) -> NextEvent {
         NextEvent {
             start_time: now() + TimeDelta::minutes(minutes_from_now),
+            end_time: now() + TimeDelta::minutes(minutes_from_now + 30),
             summary: "standup".to_string(),
+            attendees: Vec::new(),
+            all_day: false,
             video_link: "https://meet.google.com/abc".to_string(),
         }
     }
@@ -408,20 +456,76 @@ mod tests {
     }
 
     #[test]
-    fn status_lines() {
-        assert_eq!(
-            step(&Cal::default(), now(), now(), false, None).status,
-            "No upcoming calls"
-        );
-        assert!(
-            step(&cal(30), now(), now(), false, None)
-                .status
-                .starts_with("Next: standup at ")
-        );
-        assert!(
-            step(&cal(-2), now(), now(), false, None)
-                .status
-                .starts_with("In progress: standup (started ")
-        );
+    fn menu_bar_texts() {
+        assert_eq!(menu_bar_text("17", Some("Weekly sync")), "Weekly sync, 17m");
+        assert_eq!(menu_bar_text("-3", Some("Weekly sync")), "Weekly sync, -3m");
+        assert_eq!(menu_bar_text("17", None), "17");
+        // idle: the tray turns this into the logo, so a title must not be added
+        assert_eq!(menu_bar_text("...", Some("Weekly sync")), "...");
+    }
+
+    /// Names of the calls listed under Now and Today at [`now`] (09:08) in `tz`.
+    fn listed<Tz: TimeZone>(events: &[NextEvent], tz: &Tz) -> (Vec<String>, Vec<String>) {
+        let list = call_list(events, now(), tz);
+        let names = |calls: &[&NextEvent]| calls.iter().map(|e| e.summary.clone()).collect();
+        (names(&list.now), names(&list.today))
+    }
+
+    /// A call from `start` to `end` minutes from now.
+    fn call(name: &str, start: i64, end: i64) -> NextEvent {
+        NextEvent {
+            summary: name.to_owned(),
+            end_time: now() + TimeDelta::minutes(end),
+            ..event(start)
+        }
+    }
+
+    #[test]
+    fn call_list_sections() {
+        let all_day = NextEvent {
+            all_day: true,
+            ..call("all day", -60, 600)
+        };
+        let events = [
+            call("later", 60, 90),
+            call("long", -180, 30),
+            call("overlaps", -5, 25),
+            call("over", -60, 0),
+            call("tomorrow", 24 * 60, 25 * 60),
+            call("soon", 10, 40),
+            call("soon", 10, 40), // a duplicate from a second calendar
+            all_day,
+        ];
+        let (in_progress, today) = listed(&events, &Utc);
+        assert_eq!(in_progress, ["long", "overlaps"]);
+        assert_eq!(today, ["soon", "later"]);
+        assert_eq!(listed(&[], &Utc), (vec![], vec![]));
+    }
+
+    /// "Today" follows the local date: 14:00 UTC is already tomorrow at +10,
+    /// where it is 19:08 now. A call across midnight counts by its start.
+    #[test]
+    fn call_list_uses_local_midnight() {
+        let sydney = FixedOffset::east_opt(10 * 3600).unwrap();
+        let events = [
+            call("before midnight", 4 * 60 + 50, 5 * 60 + 50),
+            call("after midnight", 5 * 60, 6 * 60),
+        ];
+        assert_eq!(listed(&events, &Utc).1.len(), 2);
+        assert_eq!(listed(&events, &sydney).1, ["before midnight"]);
+        // still going after midnight: listed under Now
+        let crossing = call("crossing", -60, 60);
+        let after_midnight = now().with_timezone(&FixedOffset::west_opt(9 * 3600).unwrap());
+        assert_eq!(after_midnight.hour(), 0);
+        assert_eq!(listed(&[crossing], &after_midnight.timezone()).0, ["crossing"]);
+    }
+
+    #[test]
+    fn time_ranges() {
+        let at = |h, m| Utc.with_ymd_and_hms(2026, 7, 9, h, m, 0).unwrap();
+        assert_eq!(time_range(at(11, 0), at(11, 45), &Utc), "11 - 11:45am");
+        assert_eq!(time_range(at(12, 15), at(13, 0), &Utc), "12:15 - 1pm");
+        assert_eq!(time_range(at(11, 30), at(12, 15), &Utc), "11:30am - 12:15pm");
+        assert_eq!(time_range(at(23, 0), at(0, 5), &Utc), "11pm - 12:05am");
     }
 }
