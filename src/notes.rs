@@ -101,6 +101,13 @@ pub fn render(meta: &Meta, transcript: &Transcript, summary: Option<(&Summary, &
 
     if let Some((summary, _)) = summary {
         let _ = write!(out, "## Summary\n\n{}\n\n", summary.summary);
+        for topic in &summary.topics {
+            let _ = write!(out, "### {}\n\n", topic.title);
+            for point in &topic.points {
+                let _ = writeln!(out, "- {point}");
+            }
+            out.push('\n');
+        }
         let actions = summary.action_items.iter().map(|item| {
             let owner = item
                 .owner
@@ -211,7 +218,7 @@ fn yaml(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::summary::ActionItem;
+    use crate::summary::{ActionItem, Topic};
     use chrono::{TimeDelta, TimeZone};
     use std::collections::BTreeMap;
 
@@ -270,6 +277,24 @@ mod tests {
              **Tom Reed** (00:18): It still works.\n\n**Unknown 2** (00:24): For me too.\n\n\
              **Priya Shah** (1:01:40): Thanks, Tom.\n"
         );
+    }
+
+    /// Topics are sections under the summary, with voices renamed in them too.
+    #[test]
+    fn topics_are_sections() {
+        let summary = Summary {
+            names: BTreeMap::from([("Unknown 1".to_owned(), "Tom Reed".to_owned())]),
+            summary: "A sync.".to_owned(),
+            topics: vec![Topic {
+                title: "Launch date".to_owned(),
+                points: vec!["Unknown 1 confirmed the 5th.".to_owned(), "Budget is 40k.".to_owned()],
+            }],
+            decisions: vec!["Launch on the 5th".to_owned()],
+            ..Summary::default()
+        };
+        let text = render(&meta(), &transcript(), Some((&summary, "gemini-4-argon")));
+        let expected = "## Summary\n\nA sync.\n\n### Launch date\n\n- Tom Reed confirmed the 5th.\n- Budget is 40k.\n\n## Decisions";
+        assert!(text.contains(expected), "{text}");
     }
 
     /// Only whole labels are renamed, and only in what Gemini wrote.

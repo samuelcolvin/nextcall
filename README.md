@@ -80,8 +80,8 @@ Meet and Teams calls are noticed in Chrome and other Chromium browsers.
 The menu bar icon is a microphone while it records.
 
 After the call it writes a Markdown file to your repo, such as `2026-12/2026-12-22-1000-weekly-sync.md`, then commits
-that file and pushes. The file has the call's details as frontmatter, a summary with decisions and action items, and
-the transcript with the speakers' names.
+that file and pushes. The file has the call's details as frontmatter, a summary by topic with decisions and action
+items, and the transcript with the speakers' names.
 
 - **Switching it off:** untick "Transcribe next call" in the menu, which stays off until you tick it again. During a
   call it reads "Transcribe this call": unticking it stops that call only and deletes what was recorded.
@@ -89,8 +89,8 @@ the transcript with the speakers' names.
   glossary, the title and the names of people invited or on the call. Titles over 15 characters are sent to be shortened. Audio never leaves your Mac.
 - **Consent:** Nextcall doesn't tell the other people that they are recorded. In many places you have to.
 - **Glossary:** `glossary.txt` in your repo lists names the speech model misspells, such as products and companies,
-  one per line. Gemini adds to it after each call, and later calls are transcribed with those names favoured. You can
-  edit the file yourself. Without Gemini it only has what you put in it.
+  one per line. After each call Gemini adds the names that call's transcript got wrong, and later calls are transcribed
+  with those names favoured. You can edit the file yourself. Without Gemini it only has what you put in it.
 - **The repo:** use one kept for these notes. Nextcall commits to whichever branch is checked out and pushes that whole
   branch, so commits of your own on it are pushed too, and rebased if the remote has moved on.
 - **Disk space:** audio takes about 230 MB per hour of call, and the speech models 730 MB.
@@ -107,6 +107,8 @@ It needs macOS 14.4 or later on Apple silicon, and three permissions, which macO
 Your side is known, because the microphone is recorded separately. Voices on the other side are told apart by a local
 model, then matched to the names the call app marks as speaking.
 A voice that can't be matched is called "Unknown 1" and so on, and Gemini is asked who it is.
+It can pick someone invited, or use a name said in the call, as when someone introduces themself; that name is spelled
+as it was heard, which can be wrong.
 Names it finds are listed under `inferred_speakers` in the file.
 
 Call apps change their windows without notice, which can stop names from working. If Google Meet does, find the new CSS

@@ -69,6 +69,10 @@ pub struct OngoingCall {
 }
 
 /// The state behind the menu.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "separate facts, each set by a different thread"
+)]
 struct Menu {
     /// Known calls; `None` until the calendar has loaded once.
     events: Option<Vec<NextEvent>>,
@@ -569,7 +573,7 @@ mod tests {
             accessibility: Some(false),
         };
         let mut on = menu(Some(vec![]), Some(true));
-        assert!(texts(&on, Permissions::default()).is_empty());
+        assert_eq!(texts(&on, Permissions::default()), Vec::<String>::new());
         assert_eq!(
             texts(&on, denied),
             [
