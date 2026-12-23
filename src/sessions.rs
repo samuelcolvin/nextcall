@@ -8,6 +8,7 @@ use anyhow::{Context, Result as AnyhowResult};
 use chrono::{DateTime, Local, TimeDelta, Utc};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::fmt::Write as _;
 use std::fs;
 use std::iter;
 use std::path::{Path, PathBuf};
@@ -17,6 +18,7 @@ use tracing::{error, info, warn};
 
 use crate::config::Config;
 use crate::gemini::{Gemini, Rejected};
+use crate::glossary::{self, Glossary};
 use crate::menu::{self, Problem};
 use crate::summary::{self, Summary};
 use crate::transcript::{self, Transcript};
@@ -218,6 +220,7 @@ fn process_all(config: &Config) -> AnyhowResult<()> {
 }
 
 /// Takes one call as far as it can go: transcribe, summarise, write, commit.
+/// A summary can also change the glossary, which is then committed too.
 fn process(session: &mut Session, config: &Config, repo: &Path) -> AnyhowResult<()> {
     let gemini = config.gemini.as_ref().and_then(Gemini::from_config);
     let meta = &session.meta;
@@ -228,9 +231,10 @@ fn process(session: &mut Session, config: &Config, repo: &Path) -> AnyhowResult<
         anyhow::bail!("a merge or rebase is in progress in {}", repo.display());
     }
 
+    let mut glossary = Glossary::read(repo);
     let transcript = match store::read_json(&session.dir.join(TRANSCRIPT_FILE)) {
         Some(transcript) => transcript,
-        None => match transcribe(session, config) {
+        None => match transcribe(session, config, &glossary) {
             Ok(transcript) => transcript,
             Err(err) => {
                 session.meta.attempts += 1;
@@ -264,9 +268,10 @@ fn process(session: &mut Session, config: &Config, repo: &Path) -> AnyhowResult<
     };
 
     let mut summary = Ok(());
+    let mut learned = None;
     let due = !session.meta.summarised && summary_due(&session.meta, Utc::now());
     if let Some(gemini) = gemini.filter(|_| due) {
-        match summarise(&session.meta, &title, &transcript, &gemini, config) {
+        match summarise(&session.meta, &title, &transcript, &gemini, config, &glossary) {
             Ok(summary) => {
                 let file = repo.join(&note);
                 // leave the file alone if the user has edited, moved or deleted it
@@ -279,6 +284,7 @@ fn process(session: &mut Session, config: &Config, repo: &Path) -> AnyhowResult<
                 }
                 session.meta.summarised = true;
                 session.save()?;
+                learned = Some(summary.glossary);
             }
             Err(err) => {
                 let now = Utc::now();
@@ -298,6 +304,12 @@ fn process(session: &mut Session, config: &Config, repo: &Path) -> AnyhowResult<
     }
     if repo.join(&note).exists() {
         git::commit(repo, &note, &format!("Call notes: {title}"))?;
+    }
+    if let Some(edit) = learned
+        && glossary.apply(&edit)
+    {
+        glossary.write(repo)?;
+        git::commit(repo, Path::new(glossary::FILE), "Update the glossary")?;
     }
     summary
 }
@@ -339,10 +351,10 @@ fn expired(meta: &Meta, end: DateTime<Utc>, now: DateTime<Utc>, keep_days: u32) 
 }
 
 /// Transcribes a call and saves the result in its folder.
-fn transcribe(session: &Session, config: &Config) -> AnyhowResult<Transcript> {
+fn transcribe(session: &Session, config: &Config, glossary: &Glossary) -> AnyhowResult<Transcript> {
     let meta = &session.meta;
     menu::set_processing(Some(meta.title.as_ref().unwrap_or(&meta.app_name).clone()));
-    let transcript = transcript::transcribe(&session.dir, &meta.program, &meta.attendees, config)?;
+    let transcript = transcript::transcribe(&session.dir, &meta.program, &meta.attendees, config, glossary)?;
     store::write_json(&session.dir.join(TRANSCRIPT_FILE), &transcript)?;
     Ok(transcript)
 }
@@ -354,6 +366,7 @@ fn summarise(
     transcript: &Transcript,
     gemini: &Gemini,
     config: &Config,
+    glossary: &Glossary,
 ) -> AnyhowResult<Summary> {
     let me = config.my_label();
     let mut people = vec![me.to_owned()];
@@ -364,7 +377,7 @@ fn summarise(
             people.push(name.clone());
         }
     }
-    summary::summarise(gemini, title, &people, me, transcript)
+    summary::summarise(gemini, title, &people, me, transcript, glossary.terms())
 }
 
 /// `path`, or the same with "-2" and so on if the repo already has that file.
@@ -378,23 +391,34 @@ fn free_path(repo: &Path, path: &Path) -> PathBuf {
 }
 
 /// Processes one recorded call from scratch and returns its Markdown, without
-/// saving, committing or pushing anything. For `nextcall process <folder>`.
+/// saving, committing or pushing anything. The changes Gemini would make to the
+/// glossary follow the note. For `nextcall process <folder>`.
 pub fn preview(dir: &Path, config: &Config) -> AnyhowResult<String> {
     let session = Session::open(dir).with_context(|| format!("no recorded call in {}", dir.display()))?;
     let meta = &session.meta;
-    let transcript = transcript::transcribe(dir, &meta.program, &meta.attendees, config)?;
+    let repo = config
+        .transcripts
+        .as_ref()
+        .and_then(|transcripts| transcripts.repo().ok());
+    let glossary = repo.map_or_default(|repo| Glossary::read(&repo));
+    let transcript = transcript::transcribe(dir, &meta.program, &meta.attendees, config, &glossary)?;
     let title = notes::title(meta, &transcript);
     let gemini = config.gemini.as_ref().and_then(Gemini::from_config);
     let summary = gemini
         .as_ref()
         .and_then(|gemini| {
-            summarise(meta, &title, &transcript, gemini, config)
+            summarise(meta, &title, &transcript, gemini, config, &glossary)
                 .inspect_err(|err| error!("no summary: {err:#}"))
                 .ok()
         })
         .zip(gemini.as_ref());
     let summary = summary.as_ref().map(|(summary, gemini)| (summary, gemini.model()));
-    Ok(notes::render(meta, &transcript, summary))
+    let mut out = notes::render(meta, &transcript, summary);
+    if let Some((summary, _)) = summary {
+        let edit = &summary.glossary;
+        let _ = write!(out, "\nGlossary: add {:?}, remove {:?}\n", edit.add, edit.remove);
+    }
+    Ok(out)
 }
 
 #[cfg(test)]

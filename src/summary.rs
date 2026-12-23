@@ -1,4 +1,5 @@
-//! The Gemini request after a call: who the unnamed voices are, and a summary.
+//! The Gemini request after a call: who the unnamed voices are, a summary, and
+//! changes to the glossary of terms the speech model misspells.
 
 use anyhow::Result as AnyhowResult;
 use serde::Deserialize;
@@ -7,6 +8,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write;
 
 use crate::gemini::Gemini;
+use crate::glossary::Edit;
 use crate::speakers::same_name;
 use crate::transcript::{Line, Transcript, is_unknown};
 
@@ -20,6 +22,8 @@ pub struct Summary {
     pub decisions: Vec<String>,
     pub action_items: Vec<ActionItem>,
     pub open_questions: Vec<String>,
+    /// Changes to the glossary, the additions already checked.
+    pub glossary: Edit,
 }
 
 /// Something someone agreed to do.
@@ -40,6 +44,23 @@ struct Answer {
     decisions: Vec<String>,
     action_items: Vec<ActionItem>,
     open_questions: Vec<String>,
+    glossary: GlossaryAnswer,
+}
+
+/// Gemini's changes to the glossary, before its additions are checked.
+#[derive(Deserialize)]
+struct GlossaryAnswer {
+    add: Vec<Addition>,
+    remove: Vec<String>,
+}
+
+/// A term Gemini wants in the glossary.
+#[derive(Deserialize)]
+struct Addition {
+    /// The right spelling.
+    term: String,
+    /// Where it was said, in the transcript's words, right or wrong.
+    heard: String,
 }
 
 /// Gemini's idea of who an unnamed voice is.
@@ -69,16 +90,29 @@ Notes: write plainly and briefly, in the language of the call.
 - action_items: only what someone said they or somebody else will do. Set owner and due only if they were said; never \
 guess them.
 - open_questions: what was raised and left unresolved.
-Leave a list empty rather than filling it with trivia. Refer to an unnamed voice by its label.";
+Leave a list empty rather than filling it with trivia. Refer to an unnamed voice by its label.
+
+Glossary: a list of names and jargon that the speech recognition misspells is kept from call to call, and is given \
+with the transcript. Its terms are spelled correctly, so where the transcript has one of them spelled another way, use \
+the glossary's spelling in your notes. Then improve the list for later calls.
+- add: names said in this call that the list lacks and that speech recognition got wrong or probably would: \
+products, companies, unusual surnames, acronyms and technical terms. Give each as one correctly spelled word or short \
+name, and copy into \"heard\" the words of the transcript where it was said, as the transcript spells them. Add a term \
+only if you are sure of its spelling, from the call, the known people or what you know of the subject. Never add an \
+ordinary word, or a name that is spelled like one.
+- remove: terms of the list that this call shows to be misspelled, or that are ordinary words.
+Leave both empty when the list needs no change, which is usual.";
 
 /// Asks Gemini about a call. `people` is everyone who may have been on it, the
 /// user included; `my_name` is the user, who is never one of the unnamed voices.
+/// `glossary` is the terms it has now.
 pub fn summarise(
     gemini: &Gemini,
     title: &str,
     people: &[String],
     my_name: &str,
     transcript: &Transcript,
+    glossary: &[String],
 ) -> AnyhowResult<Summary> {
     let strings = json!({"type": "array", "items": {"type": "string"}});
     let schema = json!({
@@ -105,10 +139,26 @@ pub fn summarise(
                 "required": ["task"],
             }},
             "open_questions": strings,
+            "glossary": {
+                "type": "object",
+                "properties": {
+                    "add": {"type": "array", "items": {
+                        "type": "object",
+                        "properties": {"term": {"type": "string"}, "heard": {"type": "string"}},
+                        "required": ["term", "heard"],
+                    }},
+                    "remove": strings,
+                },
+                "required": ["add", "remove"],
+            },
         },
-        "required": ["speakers", "summary", "decisions", "action_items", "open_questions"],
+        "required": ["speakers", "summary", "decisions", "action_items", "open_questions", "glossary"],
     });
-    let mut prompt = format!("Call: {title}\nKnown people: {}\n\nTranscript:\n", people.join(", "));
+    let mut prompt = format!(
+        "Call: {title}\nKnown people: {}\nGlossary: {}\n\nTranscript:\n",
+        people.join(", "),
+        glossary.join(", ")
+    );
     for line in &transcript.lines {
         let _ = writeln!(prompt, "{}: {}", line.speaker, line.text);
     }
@@ -119,6 +169,10 @@ pub fn summarise(
         decisions: answer.decisions.iter().map(|text| line(text)).collect(),
         action_items: answer.action_items.iter().map(plain_item).collect(),
         open_questions: answer.open_questions.iter().map(|text| line(text)).collect(),
+        glossary: Edit {
+            add: heard_terms(&answer.glossary.add, &transcript.lines),
+            remove: answer.glossary.remove,
+        },
     })
 }
 
@@ -145,6 +199,29 @@ fn plain_item(item: &ActionItem) -> ActionItem {
     }
 }
 
+/// Text as lowercase words with a space around each, so that a quote can be
+/// looked for whatever punctuation and capitals a model gave it.
+fn words(text: &str) -> String {
+    let words = text.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty());
+    format!(" {} ", words.map(str::to_lowercase).collect::<Vec<_>>().join(" "))
+}
+
+/// Everything said in a call, in the form [`words`] gives.
+fn spoken(lines: &[Line]) -> String {
+    words(&lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>().join(" "))
+}
+
+/// The terms Gemini may add to the glossary: those it showed being said, with
+/// words that really are in the transcript.
+fn heard_terms(additions: &[Addition], lines: &[Line]) -> Vec<String> {
+    let all = spoken(lines);
+    let heard = |addition: &&Addition| {
+        let quote = words(&addition.heard);
+        quote.trim() != "" && all.contains(&quote)
+    };
+    additions.iter().filter(heard).map(|a| a.term.clone()).collect()
+}
+
 /// The guesses that can be trusted: for an unnamed voice, a known person other
 /// than the user, backed by words that really are in the transcript.
 fn accepted_names(
@@ -153,12 +230,7 @@ fn accepted_names(
     my_name: &str,
     lines: &[Line],
 ) -> BTreeMap<String, String> {
-    // ignore punctuation and case, which models change when quoting
-    let words = |text: &str| {
-        let words = text.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty());
-        format!(" {} ", words.map(str::to_lowercase).collect::<Vec<_>>().join(" "))
-    };
-    let all: String = words(&lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>().join(" "));
+    let all = spoken(lines);
     let accept = |guess: &SpeakerGuess| {
         let name = people.iter().find(|name| same_name(name, &guess.name))?;
         let quote = words(&guess.evidence);
@@ -189,6 +261,27 @@ mod tests {
         };
         assert_eq!(plain_item(&item).task, "Tell the team");
         assert_eq!(plain_item(&item).owner.as_deref(), Some("Unknown 1"));
+    }
+
+    /// A term is only added with words that were said.
+    #[test]
+    fn only_heard_terms_are_added() {
+        let lines = [Line {
+            start: 0.0,
+            end: 1.0,
+            speaker: "Unknown 1".to_owned(),
+            text: "We built it on top of Lock Fire, and it works.".to_owned(),
+        }];
+        let addition = |term: &str, heard: &str| Addition {
+            term: term.to_owned(),
+            heard: heard.to_owned(),
+        };
+        let additions = [
+            addition("Logfire", "on top of lock fire"),
+            addition("Acme", "we talked about Acme"),
+            addition("Initech", ""),
+        ];
+        assert_eq!(heard_terms(&additions, &lines), ["Logfire"]);
     }
 
     #[test]

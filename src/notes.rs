@@ -255,6 +255,7 @@ mod tests {
                 due: Some("Friday".to_owned()),
             }],
             open_questions: vec![],
+            ..Summary::default()
         };
         let text = render(&meta(), &transcript(), Some((&summary, "gemini-4-argon")));
         let (_, rest) = text.split_once("app: ").unwrap();

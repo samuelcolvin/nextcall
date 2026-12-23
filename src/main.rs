@@ -7,6 +7,7 @@ mod calls;
 mod config;
 mod gemini;
 mod git;
+mod glossary;
 mod ical;
 mod logic;
 mod menu;

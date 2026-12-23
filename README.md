@@ -85,9 +85,12 @@ the transcript with the speakers' names.
 
 - **Switching it off:** use "Transcribe calls" in the menu for all calls, or "Don't transcribe this call", which also
   deletes what was recorded.
-- **What leaves your Mac:** the notes, to your git remote. With Gemini, also the transcript, the title and the names of
-  people invited or on the call. Titles over 15 characters are sent to be shortened. Audio never leaves your Mac.
+- **What leaves your Mac:** the notes and the glossary, to your git remote. With Gemini, also the transcript, the
+  glossary, the title and the names of people invited or on the call. Titles over 15 characters are sent to be shortened. Audio never leaves your Mac.
 - **Consent:** Nextcall doesn't tell the other people that they are recorded. In many places you have to.
+- **Glossary:** `glossary.txt` in your repo lists names the speech model misspells, such as products and companies,
+  one per line. Gemini adds to it after each call, and later calls are transcribed with those names favoured. You can
+  edit the file yourself. Without Gemini it only has what you put in it.
 - **The repo:** use one kept for these notes. Nextcall commits to whichever branch is checked out and pushes that whole
   branch, so commits of your own on it are pushed too, and rebased if the remote has moved on.
 - **Disk space:** audio takes about 230 MB per hour of call, and the speech models 730 MB.

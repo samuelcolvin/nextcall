@@ -17,6 +17,7 @@ use tracing::info;
 
 use crate::audio;
 use crate::config::Config;
+use crate::glossary::Glossary;
 use crate::models;
 use crate::sessions::WINDOWS_FILE;
 use crate::speakers::{self, Program, Timeline, read_log};
@@ -25,15 +26,18 @@ use crate::stt::MAX_WINDOW;
 use crate::stt::mel::SAMPLE_RATE;
 use crate::stt::{Transcriber, language_token};
 
-/// Turns of one voice closer than this are joined, in seconds.
-const JOIN_GAP: f64 = 1.0;
+/// Turns of one voice closer than this are joined, in seconds. Longer pieces
+/// give the speech model more context: on five test calls 3 s corrected three
+/// names that 1 s got wrong, with the same number of words.
+const JOIN_GAP: f64 = 3.0;
 /// Longest turn made by joining. With [`PADDING`] at both ends it still fits in
 /// [`MAX_WINDOW`], so it is transcribed in one piece. Longer speech is cut.
 const MAX_JOINED: f64 = 24.5;
 /// Added at both ends of a turn, where neighbours allow, so no word is clipped.
 const PADDING: f64 = 0.15;
-/// Turns shorter than this are coughs and clicks.
-const MIN_TURN: f64 = 0.25;
+/// Shorter turns are dropped: coughs, clicks, and a lone "yeah" or "okay",
+/// which the notes don't need.
+const MIN_TURN: f64 = 0.5;
 
 /// A finished transcript, saved beside the audio so a failed summary doesn't
 /// mean transcribing again.
@@ -72,8 +76,15 @@ struct Turn {
 
 /// Transcribes the recording in `dir`. `program` is the bundle ID of the call app,
 /// and `invited` the calendar's attendees. Takes about a minute per hour of
-/// call, plus the model downloads the first time.
-pub fn transcribe(dir: &Path, program: &str, invited: &[String], config: &Config) -> AnyhowResult<Transcript> {
+/// call, plus the model downloads the first time. The words of `glossary` are
+/// favoured, and spelled as it has them.
+pub fn transcribe(
+    dir: &Path,
+    program: &str,
+    invited: &[String],
+    config: &Config,
+    glossary: &Glossary,
+) -> AnyhowResult<Transcript> {
     let started = Instant::now();
     let speakrs = models::SPEAKRS.ensure().context("downloading the voice models")?;
     let cohere = models::COHERE.ensure().context("downloading the speech model")?;
@@ -98,12 +109,14 @@ pub fn transcribe(dir: &Path, program: &str, invited: &[String], config: &Config
     }
 
     let language = config.transcripts.as_ref().map_or("en", |t| t.language.as_str());
-    let transcriber = Transcriber::load(&cohere, language_token(language)?)?;
+    let transcriber = Transcriber::load(&cohere, language_token(language)?, &glossary.boosted())?;
+    let casing = glossary.casing();
     let seconds = microphone.len() as f64 / SAMPLE_RATE as f64;
     let run = |turns: Vec<Turn>, audio: &[f32]| -> AnyhowResult<Vec<(Turn, String)>> {
         let mut out = Vec::new();
         for turn in tidy(turns, seconds) {
             let text = transcriber.transcribe(&audio[samples(turn.start, audio)..samples(turn.end, audio)])?;
+            let text = casing.fix(&text);
             if text.chars().any(char::is_alphanumeric) {
                 out.push((turn, text));
             }
@@ -356,6 +369,23 @@ mod tests {
         assert!((joined[0].end - joined[0].start) * SAMPLE_RATE as f64 <= MAX_WINDOW as f64);
         // half a second more and the two stay apart
         assert_eq!(tidy(vec![turn("a", 5.0, 17.0), turn("a", 17.5, 30.0)], 100.0).len(), 2);
+    }
+
+    /// One voice's turns are joined across a pause of under 3 s, and a turn of
+    /// under half a second is dropped.
+    #[test]
+    fn pauses_and_short_turns() {
+        let joined = tidy(vec![turn("a", 0.0, 2.0), turn("a", 4.9, 6.0)], 10.0);
+        assert_eq!(joined.len(), 1);
+        let apart = tidy(vec![turn("a", 0.0, 2.0), turn("a", 5.1, 6.0)], 10.0);
+        assert_eq!(apart.len(), 2);
+        let short = tidy(
+            vec![turn("a", 0.0, 2.0), turn("b", 2.2, 2.6), turn("b", 6.0, 6.5)],
+            10.0,
+        );
+        let kept: Vec<(&str, f64)> = short.iter().map(|t| (t.voice.as_str(), t.end - t.start)).collect();
+        assert_eq!(kept.len(), 2, "{kept:?}");
+        assert_eq!(kept[1].0, "b");
     }
 
     #[test]

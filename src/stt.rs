@@ -5,11 +5,14 @@
 //! A port of the single-window path of FluidAudio's `CoherePipeline`: encoder →
 //! cross-attention K/V → greedy KV-cached decode, one window at a time. The model
 //! gives no word timings, so callers cut the audio where they need boundaries.
+//! It has no way to be given known terms either, so [`bias`] boosts them while
+//! decoding.
 
+mod bias;
 mod coreml;
 pub mod mel;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::ops::Range;
 use std::path::Path;
@@ -19,6 +22,7 @@ use half::f16;
 use objc2::rc::{Retained, autoreleasepool};
 use objc2_core_ml::{MLMultiArray, MLMultiArrayDataType};
 
+use bias::{Bias, Boosted, extend};
 use coreml::{Model, as_mut_slice, as_slice, new_array};
 use mel::{ENCODER_FRAMES, HOP, MelSpectrogram, N_MELS, SAMPLE_RATE};
 use tracing::warn;
@@ -83,12 +87,29 @@ pub struct Transcriber {
     mel: MelSpectrogram,
     /// Prompt token of the language to transcribe.
     language: i32,
+    /// Known terms, boosted while decoding.
+    bias: Bias,
+}
+
+/// Where a boost first changed a word that is not yet a term: what the decoder
+/// needs to go back there and write the word again without the boost.
+struct Unproven {
+    step: usize,
+    /// The KV cache going into that step.
+    caches: Vec<Retained<MLMultiArray>>,
+    /// The token fed to that step.
+    fed: i32,
+    /// Output tokens written before it.
+    kept: usize,
+    /// The word in progress before it.
+    word: String,
 }
 
 impl Transcriber {
     /// Loads from the folder [`crate::models::COHERE`] downloads to. `language` is
-    /// from [`language_token`].
-    pub fn load(models: &Path, language: i32) -> AnyhowResult<Self> {
+    /// from [`language_token`]. `terms` are single words to favour where the audio
+    /// nearly fits them, such as product names; see [`bias`].
+    pub fn load(models: &Path, language: i32, terms: &[String]) -> AnyhowResult<Self> {
         let dir = models.join("q8");
         let vocab_json = fs::read_to_string(dir.join("vocab.json")).context("reading vocab.json")?;
         let map: HashMap<String, String> = serde_json::from_str(&vocab_json)?;
@@ -107,6 +128,7 @@ impl Transcriber {
             vocab,
             mel: MelSpectrogram::new(),
             language,
+            bias: Bias::new(terms),
         })
     }
 
@@ -167,6 +189,8 @@ impl Transcriber {
     }
 
     /// Greedy decode with the externally held KV cache, until end-of-text or the cache is full.
+    /// A word that a boost changed and that doesn't become a term is decoded again from
+    /// its first boosted piece, without the boost there.
     fn decode(
         &self,
         prompt: &[i32],
@@ -196,7 +220,13 @@ impl Transcriber {
 
         let mut output = Vec::new();
         let mut current = prompt[0];
-        for step in 0..CACHE_SLOTS {
+        // the word being written, as `extend` gives it
+        let mut word = String::new();
+        let mut unproven: Option<Unproven> = None;
+        // steps a boost was undone at, where it isn't tried again
+        let mut unboosted: HashSet<usize> = HashSet::new();
+        let mut step = 0;
+        while step < CACHE_SLOTS {
             if step < prompt.len() {
                 current = prompt[step];
             }
@@ -207,9 +237,12 @@ impl Transcriber {
                 as_mut_slice::<i32>(&position_id)[0] = i32::try_from(step)?;
                 as_mut_slice::<u16>(&self_mask)[step] = 0; // slot `step` is written this step
             }
+            // kept in case this step has to be decoded again
+            let before = (!self.bias.is_empty()).then(|| caches.clone());
+            let boost = !unboosted.contains(&step);
 
             // Each step's outputs are autoreleased by Core ML: drain them per step.
-            let next = autoreleasepool(|_| -> AnyhowResult<Option<i32>> {
+            let next = autoreleasepool(|_| -> AnyhowResult<Option<(usize, usize)>> {
                 let mut inputs: Vec<(&str, &MLMultiArray)> = vec![
                     ("input_id", &input_id),
                     ("position_id", &position_id),
@@ -233,17 +266,59 @@ impl Transcriber {
                 }
                 let logits = out.array("logits")?;
                 // SAFETY: the decoder returns packed fp32 logits, and nothing writes to them
-                let token = argmax(unsafe { as_slice::<f32>(&logits) });
-                Ok(Some(i32::try_from(token)?))
+                let logits = unsafe { as_slice::<f32>(&logits) };
+                let plain = argmax(logits);
+                let token = if boost {
+                    self.bias.choose(logits, &self.vocab, &word, plain)
+                } else {
+                    plain
+                };
+                Ok(Some((token, plain)))
             })?;
 
-            if let Some(token) = next {
-                if token == EOS {
+            if let Some((token, plain)) = next {
+                let token_id = i32::try_from(token)?;
+                let (after, new) = match self.vocab.get(token) {
+                    Some(piece) if token_id != EOS => extend(&word, piece),
+                    _ => (String::new(), true),
+                };
+                match self.bias.follow(&after, new, unproven.is_some(), token != plain) {
+                    Boosted::Undo => {
+                        if let Some(start) = unproven.take() {
+                            unboosted.insert(start.step);
+                            caches = start.caches;
+                            current = start.fed;
+                            output.truncate(start.kept);
+                            word = start.word;
+                            // SAFETY: as above; the slots after that step are unwritten again
+                            (unsafe { as_mut_slice::<u16>(&self_mask) })[start.step + 1..]
+                                .fill(f16::from_f32(MASKED).to_bits());
+                            step = start.step;
+                            continue;
+                        }
+                    }
+                    Boosted::Open => {
+                        if let (None, Some(caches)) = (&unproven, before) {
+                            unproven = Some(Unproven {
+                                step,
+                                caches,
+                                fed: current,
+                                kept: output.len(),
+                                word: word.clone(),
+                            });
+                        }
+                    }
+                    Boosted::Term => unproven = None,
+                    Boosted::No => {}
+                }
+                if token_id == EOS {
                     return Ok(output);
                 }
-                output.push(token);
-                current = token;
+                word = after;
+                output.push(token_id);
+                current = token_id;
             }
+            step += 1;
         }
         warn!("transcription window ran out of output tokens, its end may be missing");
         Ok(output)
