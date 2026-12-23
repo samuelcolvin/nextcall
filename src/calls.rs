@@ -51,10 +51,11 @@ struct Observation {
     can_see: bool,
     /// The calendar has a call for this app now.
     scheduled: bool,
-    /// The "Transcribe calls" switch.
+    /// The "Transcribe next call" switch.
     enabled: bool,
-    /// The user clicked "Don't transcribe this call".
-    skip: bool,
+    /// The user clicked "Transcribe this call": stop and delete if recording,
+    /// or record after all a call they had stopped.
+    toggle: bool,
 }
 
 /// What to do about it.
@@ -106,7 +107,7 @@ struct Detector {
 impl Detector {
     fn step(&mut self, o: &Observation) -> Action {
         if let Some(call) = &mut self.recording {
-            if o.skip {
+            if o.toggle {
                 self.skipped = self.recording.take();
                 return Action::Discard;
             }
@@ -124,6 +125,10 @@ impl Detector {
             return Action::Nothing;
         }
 
+        if o.toggle {
+            // the user wants this call after all: it starts like a new one
+            self.skipped = None;
+        }
         if let Some(call) = &mut self.skipped {
             if call.is_alive(o) {
                 call.seen = o.now;
@@ -253,9 +258,10 @@ pub fn run(config: &Config, finished: &Sender<()>) {
             can_see: speakers::accessibility_allowed_now(),
             scheduled: event.is_some(),
             enabled: menu::transcribing(),
-            skip: menu::take_skip_request(),
+            toggle: menu::take_call_toggle(),
             reading,
         });
+        menu::set_skipped(detector.skipped.is_some());
         match action {
             Action::Nothing => {}
             Action::Start(program) => {
@@ -392,6 +398,7 @@ fn stop(call: Active, discard: bool) -> AnyhowResult<()> {
     session.save()?;
     // even if stopping failed, what was written is worth transcribing
     let finished = result?;
+    menu::set_silent(finished.silent_microphone, finished.silent_system);
     for (silent, side, permission) in [
         (
             finished.silent_system,
@@ -440,7 +447,7 @@ mod tests {
             can_see: true,
             scheduled: false,
             enabled: true,
-            skip: false,
+            toggle: false,
         }
     }
 
@@ -530,7 +537,7 @@ mod tests {
     fn skipping() {
         let mut detector = recording(|t| chrome(t, meet(true, "a")));
         let skip = Observation {
-            skip: true,
+            toggle: true,
             ..chrome(100.0, meet(true, "a"))
         };
         assert_eq!(detector.step(&skip), Action::Discard);
@@ -546,7 +553,7 @@ mod tests {
         let mut detector = recording(zoom);
         assert_eq!(
             detector.step(&Observation {
-                skip: true,
+                toggle: true,
                 ..zoom(10.0)
             }),
             Action::Discard
@@ -555,6 +562,21 @@ mod tests {
         detector.step(&nothing(40.0));
         detector.step(&zoom(60.0));
         assert!(matches!(detector.step(&zoom(64.0)), Action::Start(_)));
+    }
+
+    /// A second click records the rest of a call that was stopped.
+    #[test]
+    fn resuming() {
+        let mut detector = recording(zoom);
+        let click = |t| Observation {
+            toggle: true,
+            ..zoom(t)
+        };
+        assert_eq!(detector.step(&click(10.0)), Action::Discard);
+        assert_eq!(detector.step(&zoom(20.0)), Action::Nothing);
+        assert_eq!(detector.step(&click(30.0)), Action::Nothing);
+        assert!(detector.skipped.is_none());
+        assert!(matches!(detector.step(&zoom(34.0)), Action::Start(_)));
     }
 
     #[test]

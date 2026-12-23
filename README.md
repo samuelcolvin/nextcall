@@ -83,8 +83,8 @@ After the call it writes a Markdown file to your repo, such as `2026-12/2026-12-
 that file and pushes. The file has the call's details as frontmatter, a summary with decisions and action items, and
 the transcript with the speakers' names.
 
-- **Switching it off:** use "Transcribe calls" in the menu for all calls, or "Don't transcribe this call", which also
-  deletes what was recorded.
+- **Switching it off:** untick "Transcribe next call" in the menu, which stays off until you tick it again. During a
+  call it reads "Transcribe this call": unticking it stops that call only and deletes what was recorded.
 - **What leaves your Mac:** the notes and the glossary, to your git remote. With Gemini, also the transcript, the
   glossary, the title and the names of people invited or on the call. Titles over 15 characters are sent to be shortened. Audio never leaves your Mac.
 - **Consent:** Nextcall doesn't tell the other people that they are recorded. In many places you have to.

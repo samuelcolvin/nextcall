@@ -34,6 +34,7 @@ unsafe extern "C" {
     fn recorder_use_microphone(device: u32) -> bool;
     fn recorder_stop();
     fn recorder_request_permissions(callback: Callback);
+    fn recorder_microphone_permission() -> c_int;
 }
 
 /// Samples from CoreAudio, on their way to the writer thread.
@@ -74,6 +75,17 @@ extern "C" fn on_samples(track: c_int, samples: *const f32, frames: u32, sample_
 pub fn request_permissions() {
     // SAFETY: `on_samples` is valid for the life of the program
     unsafe { recorder_request_permissions(on_samples) }
+}
+
+/// Whether macOS lets the app use the microphone, or `None` if the user hasn't
+/// been asked yet. There is no such question for the Mac's sound: a recording
+/// that comes out silent is the only sign ([`Finished`]).
+pub fn microphone_allowed() -> Option<bool> {
+    // SAFETY: takes no arguments and only asks the system
+    match unsafe { recorder_microphone_permission() } {
+        0 => None,
+        answer => Some(answer == 1),
+    }
 }
 
 /// A recording in progress. Only one can exist at a time.

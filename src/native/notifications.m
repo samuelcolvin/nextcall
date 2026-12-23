@@ -7,6 +7,11 @@
 #import <AppKit/AppKit.h>
 #import <Foundation/Foundation.h>
 #import <UserNotifications/UserNotifications.h>
+#import <stdatomic.h>
+
+// Whether the user lets us notify: 0 not known yet, 1 yes, 2 no. Kept here
+// because macOS only answers the question asynchronously.
+static _Atomic int gPermission = 0;
 
 // Identifiers shared between category registration (startup) and send.
 static NSString *const kMeetingCategory = @"MEETING_CATEGORY";
@@ -85,6 +90,7 @@ void notifications_startup(void) {
             UNAuthorizationOptionAlert | UNAuthorizationOptionSound | UNAuthorizationOptionBadge;
         [center requestAuthorizationWithOptions:options
                               completionHandler:^(BOOL granted, NSError *_Nullable error) {
+                                atomic_store(&gPermission, granted ? 1 : 2);
                                 if (!granted) {
                                     if (error != nil) {
                                         fprintf(stderr, "✗ Notification authorization denied: %s\n",
@@ -108,6 +114,19 @@ void notifications_startup(void) {
                                                                                    options:0];
         [center setNotificationCategories:[NSSet setWithObject:category]];
     }
+}
+
+// Whether the user lets us notify: 0 not known yet, 1 yes, 2 no. Returns what
+// was last learnt and asks macOS again in the background, so a change in System
+// Settings shows the next time this is called. Thread-safe.
+int notifications_permission(void) {
+    [[UNUserNotificationCenter currentNotificationCenter]
+        getNotificationSettingsWithCompletionHandler:^(UNNotificationSettings *settings) {
+          UNAuthorizationStatus status = settings.authorizationStatus;
+          atomic_store(&gPermission,
+                       status == UNAuthorizationStatusNotDetermined ? 0 : status == UNAuthorizationStatusDenied ? 2 : 1);
+        }];
+    return atomic_load(&gPermission);
 }
 
 // Posts a notification immediately. subtitle and url may be NULL; a non-NULL

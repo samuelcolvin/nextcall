@@ -4,7 +4,8 @@
 //! The menu bar text comes from [`crate::menu`] (the idle "..." renders as the
 //! logo alone). The menu is rebuilt each time it opens: today's calls and the
 //! transcript switches from the JSON [`set_menu`]'s callback returns, plus fixed
-//! items. The tray owns the dismiss toggle; Rust polls [`dismissed_ts`] each tick.
+//! items. The tray owns the "Alert next call" switch; Rust polls [`dismissed_ts`]
+//! each tick for the call it was turned off for.
 
 use std::ffi::{CString, c_char};
 
@@ -17,6 +18,7 @@ unsafe extern "C" {
     fn tray_dismissed_ts() -> i64;
     fn tray_set_warning(warning: bool);
     fn tray_set_recording(recording: bool);
+    fn tray_set_permission_warning(missing: bool);
     fn tray_set_menu(
         model: extern "C" fn() -> *mut c_char,
         free_model: extern "C" fn(*mut c_char),
@@ -50,7 +52,7 @@ pub fn set_check_audio(callback: extern "C" fn()) {
     unsafe { tray_set_check_audio(callback) }
 }
 
-/// Arms the menu's "Dismiss" item with the current call's start unix time
+/// Arms the menu's "Alert next call" switch with the current call's start unix time
 /// (0 disables it: no upcoming call), also expiring a recorded dismissal that
 /// no longer refers to that call. Call every tick so a click always targets
 /// the call the user is looking at. Thread-safe.
@@ -59,8 +61,8 @@ pub fn set_dismiss_target(start_ts: i64) {
     unsafe { tray_set_dismiss_target(start_ts) }
 }
 
-/// The start unix time of the call the user dismissed via the menu, or
-/// `None`. The tray owns the dismiss toggle; the caller must match this
+/// The start unix time of the call whose alerts the user turned off with the
+/// menu's "Alert next call" switch, or `None`. The tray owns the switch; the caller must match this
 /// against the *current* next call — a stale value (the call changed while we
 /// slept) must be ignored, never applied to a different call. Thread-safe.
 pub fn dismissed_ts() -> Option<i64> {
@@ -78,6 +80,14 @@ pub fn dismissed_ts() -> Option<i64> {
 pub fn set_warning(warning: bool) {
     // SAFETY: passes a bool by value
     unsafe { tray_set_warning(warning) }
+}
+
+/// Shows a warning triangle beside the logo while a permission is missing; the
+/// menu says which. Cheap to call with an unchanged value. Thread-safe like
+/// [`set_title`].
+pub fn set_permission_warning(missing: bool) {
+    // SAFETY: passes a bool by value
+    unsafe { tray_set_permission_warning(missing) }
 }
 
 /// Shows the microphone icon while a call is being recorded. Thread-safe like

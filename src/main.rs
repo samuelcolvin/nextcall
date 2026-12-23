@@ -278,9 +278,10 @@ fn background(config: &config::Config) -> AnyhowResult<()> {
         let in_call = activity::in_call();
         let step = logic::step(&cal, now, prev_tick, in_call, dismissed);
         menu::set_next_call(&step.title, cal.next_call.as_ref().map(|e| e.summary.as_str()));
-        // arm the menu's Dismiss item with the call it would act on
+        // arm the menu's "Alert next call" switch with the call it would act on
         // (0 disables it: no upcoming call) and expire a stale dismissal
         tray::set_dismiss_target(cal.next_call.as_ref().map_or(0, |e| e.start_time.timestamp()));
+        menu::check_permissions();
         if let Some((event, minutes)) = step.alert {
             logic::fire_alert(&event, minutes, in_call, config.speech_voice());
         }

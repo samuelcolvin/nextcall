@@ -211,6 +211,19 @@ int recorder_start(recorder_callback callback, uint32_t microphone) {
     return 1;
 }
 
+// Whether we may use the microphone: 0 not asked yet, 1 yes, 2 no. macOS has
+// no such question for recording the Mac's sound.
+int recorder_microphone_permission(void) {
+    switch ([AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeAudio]) {
+    case AVAuthorizationStatusAuthorized:
+        return 1;
+    case AVAuthorizationStatusNotDetermined:
+        return 0;
+    default:
+        return 2;
+    }
+}
+
 // Makes macOS show its microphone and system audio prompts now, instead of
 // during the first call. They only appear if never answered before. Blocks for a
 // second. Must not be called while recording.

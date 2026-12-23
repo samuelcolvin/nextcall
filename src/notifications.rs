@@ -5,11 +5,12 @@
 //! boundary. Foot-gun: notifications require running from a signed `.app`
 //! bundle with a `CFBundleIdentifier` - starting them from a bare binary crashes.
 
-use std::ffi::{CString, c_char};
+use std::ffi::{CString, c_char, c_int};
 use std::ptr;
 
 unsafe extern "C" {
     fn notifications_startup();
+    fn notifications_permission() -> c_int;
     fn notifications_send(title: *const c_char, subtitle: *const c_char, body: *const c_char, url: *const c_char);
 }
 
@@ -24,6 +25,16 @@ fn cstring(s: &str) -> CString {
 pub fn startup() {
     // SAFETY: takes no arguments
     unsafe { notifications_startup() }
+}
+
+/// Whether the user lets the app notify, or `None` if that isn't known yet.
+/// The answer can be one call old: macOS is asked again in the background.
+pub fn allowed() -> Option<bool> {
+    // SAFETY: takes no arguments and only reads an atomic
+    match unsafe { notifications_permission() } {
+        0 => None,
+        answer => Some(answer == 1),
+    }
 }
 
 /// Sends a system notification immediately (with the "Blow" sound and active
