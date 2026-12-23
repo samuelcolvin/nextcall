@@ -3,12 +3,14 @@
 //! Works with an API key (Google AI) or with Vertex, which takes the same request
 //! body at another address and signs in with the user's `gcloud` login.
 
-use anyhow::{Context, Result as AnyhowResult, anyhow, bail};
+use anyhow::{Context, Result as AnyhowResult, bail};
 use reqwest::blocking::Client;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use std::env;
+use std::error::Error;
+use std::fmt;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::{Mutex, PoisonError};
@@ -123,6 +125,19 @@ impl Gemini {
     }
 }
 
+/// An answer Gemini charged for that asking again wouldn't improve: cut short,
+/// blocked, or not matching the schema. Callers should not retry.
+#[derive(Debug)]
+pub struct Rejected(String);
+
+impl fmt::Display for Rejected {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl Error for Rejected {}
+
 /// The request body, identical for both endpoints.
 fn body(system: &str, prompt: &str, schema: &Value, thinking: &str) -> Value {
     json!({
@@ -149,11 +164,11 @@ fn parse_reply<T: DeserializeOwned>(text: &str) -> AnyhowResult<T> {
     let reply: Value = serde_json::from_str(text).context("Gemini's reply isn't JSON")?;
     let candidate = reply
         .pointer("/candidates/0")
-        .ok_or_else(|| anyhow!("Gemini returned no answer: {}", reply["promptFeedback"]))?;
+        .ok_or_else(|| Rejected(format!("Gemini returned no answer: {}", reply["promptFeedback"])))?;
     let finish = candidate["finishReason"].as_str().unwrap_or("STOP");
     // e.g. MAX_TOKENS or SAFETY: the JSON would be cut short or missing
     if finish != "STOP" {
-        bail!("Gemini stopped early: {finish}");
+        return Err(Rejected(format!("Gemini stopped early: {finish}")).into());
     }
     let json: String = candidate
         .pointer("/content/parts")
@@ -163,7 +178,8 @@ fn parse_reply<T: DeserializeOwned>(text: &str) -> AnyhowResult<T> {
         .filter(|part| part["thought"] != true)
         .filter_map(|part| part["text"].as_str())
         .collect();
-    serde_json::from_str(&json).context("Gemini's answer doesn't match the schema")
+    serde_json::from_str(&json)
+        .map_err(|err| Rejected(format!("Gemini's answer doesn't match the schema: {err}")).into())
 }
 
 /// The login `gcloud auth application-default login` saves.
@@ -265,14 +281,30 @@ mod tests {
             {"thought":true,"text":"hmm"},{"text":"{\"a\":"},{"text":"1}"}]}}]}"#;
         assert_eq!(parse_reply::<Out>(ok).unwrap().a, 1);
         let cut = r#"{"candidates":[{"finishReason":"MAX_TOKENS","content":{"parts":[{"text":"{"}]}}]}"#;
+        let cut = parse_reply::<Out>(cut).err().unwrap();
+        assert!(cut.to_string().contains("MAX_TOKENS"));
+        // billed and no better next time, so marked as not worth retrying
+        assert!(cut.context("summarising").downcast_ref::<Rejected>().is_some());
+        let blocked = parse_reply::<Out>(r#"{"promptFeedback":{"blockReason":"OTHER"}}"#)
+            .err()
+            .unwrap();
+        assert!(blocked.downcast_ref::<Rejected>().is_some());
+        let wrong = r#"{"candidates":[{"finishReason":"STOP","content":{"parts":[{"text":"{}"}]}}]}"#;
         assert!(
-            parse_reply::<Out>(cut)
+            parse_reply::<Out>(wrong)
                 .err()
                 .unwrap()
-                .to_string()
-                .contains("MAX_TOKENS")
+                .downcast_ref::<Rejected>()
+                .is_some()
         );
-        assert!(parse_reply::<Out>(r#"{"promptFeedback":{"blockReason":"OTHER"}}"#).is_err());
+        // not an answer at all, such as a proxy's error page: worth another try
+        assert!(
+            parse_reply::<Out>("<html>")
+                .err()
+                .unwrap()
+                .downcast_ref::<Rejected>()
+                .is_none()
+        );
         assert_eq!(error_message(r#"{"error":{"message":"bad key"}}"#), "bad key");
         assert_eq!(error_message("<html>"), "<html>");
     }

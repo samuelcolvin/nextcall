@@ -38,7 +38,7 @@ const MASKED: f32 = -1.0e4;
 const SILENCE_PEAK: f32 = 1.0e-3;
 /// Longest piece given to the model. It accepts 35 s, but fast speech can use up
 /// the `CACHE_SLOTS` of output tokens before then, which would drop the end.
-const MAX_WINDOW: usize = 25 * SAMPLE_RATE;
+pub const MAX_WINDOW: usize = 25 * SAMPLE_RATE;
 
 /// Language codes the model supports, with their prompt tokens. 21 asks the
 /// model to detect the language itself.

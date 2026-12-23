@@ -88,6 +88,8 @@ the transcript with the speakers' names.
 - **What leaves your Mac:** the notes, to your git remote. With Gemini, also the transcript, the title and the names of
   people invited or on the call. Titles over 15 characters are sent to be shortened. Audio never leaves your Mac.
 - **Consent:** Nextcall doesn't tell the other people that they are recorded. In many places you have to.
+- **The repo:** use one kept for these notes. Nextcall commits to whichever branch is checked out and pushes that whole
+  branch, so commits of your own on it are pushed too, and rebased if the remote has moved on.
 - **Disk space:** audio takes about 230 MB per hour of call, and the speech models 730 MB.
 
 It needs macOS 14.4 or later on Apple silicon, and three permissions, which macOS asks for on first run:

@@ -85,7 +85,8 @@ impl ShortTitles {
             for title in wanted {
                 match ask(&gemini, &title) {
                     Ok(Some(short)) => {
-                        info!("short title: {short:?}");
+                        // titles stay out of the log
+                        info!("shortened a title to {} characters", short.graphemes(true).count());
                         this.state().cache.insert(title, short);
                         any = true;
                     }

@@ -115,11 +115,34 @@ pub fn summarise(
     let answer: Answer = gemini.generate(SYSTEM, &prompt, &schema, "medium")?;
     Ok(Summary {
         names: accepted_names(&answer.speakers, people, my_name, &transcript.lines),
-        summary: answer.summary.trim().to_owned(),
-        decisions: answer.decisions,
-        action_items: answer.action_items,
-        open_questions: answer.open_questions,
+        summary: paragraphs(&answer.summary),
+        decisions: answer.decisions.iter().map(|text| line(text)).collect(),
+        action_items: answer.action_items.iter().map(plain_item).collect(),
+        open_questions: answer.open_questions.iter().map(|text| line(text)).collect(),
     })
+}
+
+/// Gemini's text as one line that is safe in a Markdown file: images, links
+/// and HTML are escaped. A rendered image fetches its URL, and words spoken in
+/// the call could otherwise choose that URL.
+fn line(text: &str) -> String {
+    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    line.replace('<', "\\<").replace("![", "!\\[").replace("](", "]\\(")
+}
+
+/// The same for the summary, with each line of it as a paragraph.
+fn paragraphs(text: &str) -> String {
+    let lines = text.lines().map(line).filter(|line| !line.is_empty());
+    lines.collect::<Vec<_>>().join("\n\n")
+}
+
+/// An action item with each of its fields passed through [`line`].
+fn plain_item(item: &ActionItem) -> ActionItem {
+    ActionItem {
+        task: line(&item.task),
+        owner: item.owner.as_deref().map(line),
+        due: item.due.as_deref().map(line),
+    }
 }
 
 /// The guesses that can be trusted: for an unnamed voice, a known person other
@@ -149,6 +172,24 @@ fn accepted_names(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Nothing Gemini writes can become an image, a link, HTML or a new block.
+    #[test]
+    fn markdown_is_escaped() {
+        assert_eq!(
+            line("See ![x](https://example.com/?q=notes)\n# and <img src=x>"),
+            "See !\\[x]\\(https://example.com/?q=notes) # and \\<img src=x>"
+        );
+        assert_eq!(line(" Launch on the 5th "), "Launch on the 5th");
+        assert_eq!(paragraphs("One.\n\n\nTwo [a](b).\n"), "One.\n\nTwo [a]\\(b).");
+        let item = ActionItem {
+            task: "Tell\nthe team".to_owned(),
+            owner: Some("Unknown 1".to_owned()),
+            due: None,
+        };
+        assert_eq!(plain_item(&item).task, "Tell the team");
+        assert_eq!(plain_item(&item).owner.as_deref(), Some("Unknown 1"));
+    }
 
     #[test]
     fn only_backed_up_names_are_accepted() {

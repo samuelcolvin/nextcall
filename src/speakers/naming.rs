@@ -52,16 +52,20 @@ impl Timeline {
         all.filter(|name| seen.insert(normalise(name))).cloned().collect()
     }
 
-    /// Times the user was muted in the app, as (start, end) in seconds.
+    /// Times the user was muted in the app, as (start, end) in seconds. Each
+    /// ends at its last muted reading, not at the reading after it: the user
+    /// unmuted somewhere between the two and may have spoken at once.
     pub fn muted(&self) -> Vec<(f64, f64)> {
-        let mut spans: Vec<(f64, f64)> = Vec::new();
+        // start, time of the last muted reading, and when that reading runs out
+        let mut spans: Vec<(f64, f64, f64)> = Vec::new();
         for (start, end, _) in self.spans().filter(|(.., r)| r.muted == Some(true)) {
             match spans.last_mut() {
-                Some(last) if start <= last.1 => last.1 = end,
-                _ => spans.push((start, end)),
+                Some(last) if start <= last.2 => (last.1, last.2) = (start, end),
+                _ => spans.push((start, start, end)),
             }
         }
-        spans
+        let spans = spans.into_iter().filter(|(start, last, _)| start < last);
+        spans.map(|(start, last, _)| (start, last)).collect()
     }
 
     /// When the window showed that the user had left for good, in seconds. `None`
@@ -273,7 +277,12 @@ mod tests {
         for (_, reading) in &mut stuck.readings {
             reading.as_mut().unwrap().muted = Some(true);
         }
-        assert_eq!(stuck.muted(), [(0.0, 2.75)]);
+        // muted is only certain up to the last reading that showed it
+        assert_eq!(stuck.muted(), [(0.0, 0.75)]);
+        // unmuted at 0.5 s: what was said from 0.25 s on is kept
+        stuck.readings[2].1.as_mut().unwrap().muted = Some(false);
+        stuck.readings[3].1.as_mut().unwrap().muted = Some(false);
+        assert_eq!(stuck.muted(), [(0.0, 0.25)]);
     }
 
     #[test]

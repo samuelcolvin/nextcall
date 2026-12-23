@@ -7,6 +7,7 @@
 use anyhow::{Context, Result as AnyhowResult};
 use chrono::{DateTime, Local, TimeDelta, Utc};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::fs;
 use std::iter;
 use std::path::{Path, PathBuf};
@@ -15,7 +16,7 @@ use std::time::Duration;
 use tracing::{error, info, warn};
 
 use crate::config::Config;
-use crate::gemini::Gemini;
+use crate::gemini::{Gemini, Rejected};
 use crate::menu::{self, Problem};
 use crate::summary::{self, Summary};
 use crate::transcript::{self, Transcript};
@@ -32,6 +33,12 @@ const RETRY_EVERY: Duration = Duration::from_secs(600);
 const MAX_ATTEMPTS: u32 = 5;
 /// How long a missing summary is still tried for.
 const SUMMARY_DEADLINE: TimeDelta = TimeDelta::days(3);
+/// Wait after the first failed summary. It doubles with each failure, up to
+/// [`LONGEST_WAIT`], because some failed requests are charged for.
+const FIRST_WAIT: TimeDelta = TimeDelta::minutes(10);
+const LONGEST_WAIT: TimeDelta = TimeDelta::hours(12);
+/// Least days the audio of a call that couldn't be transcribed is kept.
+const KEEP_FAILED_DAYS: u32 = 30;
 
 /// What is known about a recorded call, and how far its processing has got.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -55,6 +62,15 @@ pub struct Meta {
     /// Failed attempts to transcribe.
     #[serde(default)]
     pub attempts: u32,
+    /// SHA-256 of the note as first written, to tell whether the user has
+    /// edited it since. `None` for calls saved before this was recorded.
+    #[serde(default)]
+    pub note_hash: Option<String>,
+    /// Failed attempts to summarise, and when the last one was.
+    #[serde(default)]
+    pub summary_attempts: u32,
+    #[serde(default)]
+    pub summary_tried: Option<DateTime<Utc>>,
 }
 
 impl Meta {
@@ -70,6 +86,9 @@ impl Meta {
             note: None,
             summarised: false,
             attempts: 0,
+            note_hash: None,
+            summary_attempts: 0,
+            summary_tried: None,
         }
     }
 }
@@ -183,13 +202,12 @@ fn process_all(config: &Config) -> AnyhowResult<()> {
         if let Some(note) = &session.meta.note {
             any_note = true;
             menu::set_last_transcript(repo.join(note));
-            let keep = TimeDelta::days(i64::from(transcripts.keep_audio_days));
-            if Utc::now() - end > keep {
-                info!(
-                    "deleting the audio of a call older than {} days",
-                    transcripts.keep_audio_days
-                );
-                session.delete()?;
+        }
+        if expired(&session.meta, end, Utc::now(), transcripts.keep_audio_days) {
+            info!("deleting the audio of an old call");
+            // the other calls and the push still go ahead
+            if let Err(err) = session.delete() {
+                result = Err(err);
             }
         }
     }
@@ -218,7 +236,7 @@ fn process(session: &mut Session, config: &Config, repo: &Path) -> AnyhowResult<
                 session.meta.attempts += 1;
                 session.save()?;
                 if session.meta.attempts == MAX_ATTEMPTS {
-                    let message = "The recording is kept, see the log";
+                    let message = "The recording is kept for at least 30 days, see the log";
                     notifications::send("Nextcall", Some("A call couldn't be transcribed"), message, None);
                 }
                 return Err(err);
@@ -237,6 +255,7 @@ fn process(session: &mut Session, config: &Config, repo: &Path) -> AnyhowResult<
         }
         fs::write(&file, &plain).with_context(|| format!("writing {}", file.display()))?;
         session.meta.note = Some(path);
+        session.meta.note_hash = Some(digest(&plain));
         session.meta.summarised = transcript.lines.is_empty() || gemini.is_none();
         session.save()?;
     }
@@ -245,12 +264,14 @@ fn process(session: &mut Session, config: &Config, repo: &Path) -> AnyhowResult<
     };
 
     let mut summary = Ok(());
-    if let Some(gemini) = gemini.filter(|_| !session.meta.summarised) {
+    let due = !session.meta.summarised && summary_due(&session.meta, Utc::now());
+    if let Some(gemini) = gemini.filter(|_| due) {
         match summarise(&session.meta, &title, &transcript, &gemini, config) {
             Ok(summary) => {
                 let file = repo.join(&note);
                 // leave the file alone if the user has edited, moved or deleted it
-                if fs::read_to_string(&file).is_ok_and(|text| text == plain) {
+                let hash = session.meta.note_hash.as_deref();
+                if fs::read_to_string(&file).is_ok_and(|text| untouched(&text, hash, &plain)) {
                     fs::write(
                         &file,
                         notes::render(&session.meta, &transcript, Some((&summary, gemini.model()))),
@@ -260,11 +281,18 @@ fn process(session: &mut Session, config: &Config, repo: &Path) -> AnyhowResult<
                 session.save()?;
             }
             Err(err) => {
-                if Utc::now() - session.meta.start > SUMMARY_DEADLINE {
-                    session.meta.summarised = true;
-                    session.save()?;
-                }
-                summary = Err(err.context("summarising, will try again"));
+                let now = Utc::now();
+                session.meta.summary_attempts += 1;
+                session.meta.summary_tried = Some(now);
+                let rejected = err.downcast_ref::<Rejected>().is_some();
+                session.meta.summarised = rejected || now - session.meta.start > SUMMARY_DEADLINE;
+                session.save()?;
+                let outcome = if session.meta.summarised {
+                    "summarising, giving up"
+                } else {
+                    "summarising, will try again"
+                };
+                summary = Err(err.context(outcome));
             }
         }
     }
@@ -272,6 +300,42 @@ fn process(session: &mut Session, config: &Config, repo: &Path) -> AnyhowResult<
         git::commit(repo, &note, &format!("Call notes: {title}"))?;
     }
     summary
+}
+
+/// Whether to ask for a summary now. After a failure the wait is
+/// [`FIRST_WAIT`], doubling with each further one up to [`LONGEST_WAIT`].
+fn summary_due(meta: &Meta, now: DateTime<Utc>) -> bool {
+    meta.summary_tried.is_none_or(|tried| {
+        let doublings = meta.summary_attempts.saturating_sub(1).min(16);
+        now - tried >= (FIRST_WAIT * 2i32.pow(doublings)).min(LONGEST_WAIT)
+    })
+}
+
+/// Whether a note is still as we wrote it, going by the hash saved then. A call
+/// saved without one is compared with `plain`, the note rendered again, which
+/// can differ after a change of timezone or version.
+fn untouched(text: &str, hash: Option<&str>, plain: &str) -> bool {
+    match hash {
+        Some(hash) => digest(text) == hash,
+        None => text == plain,
+    }
+}
+
+/// SHA-256 of `text` in hex.
+fn digest(text: &str) -> String {
+    models::hex(&Sha256::digest(text.as_bytes()))
+}
+
+/// Whether to delete a call's folder, audio included: `keep_days` after a call
+/// with a note ended, or at least [`KEEP_FAILED_DAYS`] after one we gave up
+/// transcribing. A call still to be transcribed is never deleted.
+fn expired(meta: &Meta, end: DateTime<Utc>, now: DateTime<Utc>, keep_days: u32) -> bool {
+    let days = match (&meta.note, meta.attempts >= MAX_ATTEMPTS) {
+        (Some(_), _) => Some(keep_days),
+        (None, true) => Some(keep_days.max(KEEP_FAILED_DAYS)),
+        (None, false) => None,
+    };
+    days.is_some_and(|days| now - end > TimeDelta::days(i64::from(days)))
 }
 
 /// Transcribes a call and saves the result in its folder.
@@ -337,6 +401,49 @@ pub fn preview(dir: &Path, config: &Config) -> AnyhowResult<String> {
 mod tests {
     use super::*;
     use std::{env, process};
+
+    /// Failed summaries are asked for again after 10, 20, 40 minutes and so on.
+    #[test]
+    fn summary_waits_double() {
+        let now = Utc::now();
+        let mut meta = Meta::new(now, "us.zoom.xos", "Zoom");
+        assert!(summary_due(&meta, now));
+        let due_after = |meta: &Meta, minutes| summary_due(meta, now + TimeDelta::minutes(minutes));
+        meta.summary_tried = Some(now);
+        meta.summary_attempts = 1;
+        assert!(!due_after(&meta, 9) && due_after(&meta, 10));
+        meta.summary_attempts = 3;
+        assert!(!due_after(&meta, 39) && due_after(&meta, 40));
+        meta.summary_attempts = 40;
+        assert!(!due_after(&meta, 12 * 60 - 1) && due_after(&meta, 12 * 60));
+    }
+
+    /// The saved hash decides, so a note rendered differently today, as after
+    /// changing timezone, still counts as ours.
+    #[test]
+    fn edited_notes() {
+        let hash = digest("as written");
+        assert!(untouched("as written", Some(&hash), "rendered differently"));
+        assert!(!untouched("edited", Some(&hash), "edited"));
+        assert!(untouched("old call", None, "old call"));
+        assert!(!untouched("edited", None, "old call"));
+    }
+
+    #[test]
+    fn old_audio_is_deleted() {
+        let now = Utc::now();
+        let days = TimeDelta::days;
+        let mut meta = Meta::new(now, "us.zoom.xos", "Zoom");
+        // still to be transcribed, however old
+        assert!(!expired(&meta, now - days(400), now, 7));
+        meta.attempts = MAX_ATTEMPTS;
+        assert!(!expired(&meta, now - days(29), now, 7));
+        assert!(expired(&meta, now - days(31), now, 7));
+        assert!(!expired(&meta, now - days(31), now, 60));
+        meta.note = Some(PathBuf::from("call.md"));
+        assert!(!expired(&meta, now - days(6), now, 7));
+        assert!(expired(&meta, now - days(8), now, 7));
+    }
 
     #[test]
     fn free_paths() {

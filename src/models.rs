@@ -1,5 +1,5 @@
 //! Checksummed model downloads from Hugging Face, shared by speech output
-//! ([`crate::phonon`]) and call transcription ([`crate::stt`], [`crate::diarize`]).
+//! ([`crate::phonon`]) and call transcription ([`crate::stt`] and the `speakrs` crate).
 //!
 //! Every file is pinned to a commit and checked against the SHA-256s embedded
 //! from `checksums.txt`, so a changed or compromised repo can't swap a model.
@@ -144,7 +144,7 @@ impl<W: Write> Write for HashingWriter<W> {
 }
 
 /// Lowercase hex encoding, as `shasum` prints.
-fn hex(bytes: &[u8]) -> String {
+pub fn hex(bytes: &[u8]) -> String {
     bytes.iter().fold(String::with_capacity(bytes.len() * 2), |mut out, b| {
         let _ = write!(out, "{b:02x}");
         out

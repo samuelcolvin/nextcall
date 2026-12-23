@@ -2,7 +2,6 @@
 //! the summary and the transcript.
 
 use chrono::{DateTime, Local, SecondsFormat};
-use std::cmp::Reverse;
 use std::fmt::Write;
 use std::path::PathBuf;
 
@@ -113,6 +112,8 @@ pub fn render(meta: &Meta, transcript: &Transcript, summary: Option<(&Summary, &
         section(&mut out, "Decisions", summary.decisions.iter().cloned());
         section(&mut out, "Action items", actions);
         section(&mut out, "Open questions", summary.open_questions.iter().cloned());
+        // before the transcript is added, whose words must stay as they were said
+        out = rename_labels(out, summary);
     }
     out.push_str("## Transcript\n");
     if lines.is_empty() {
@@ -121,10 +122,7 @@ pub fn render(meta: &Meta, transcript: &Transcript, summary: Option<(&Summary, &
     for line in &lines {
         let _ = write!(out, "\n**{}** ({}): {}\n", line.speaker, clock(line.start), line.text);
     }
-    match summary {
-        Some((summary, _)) => rename_labels(out, summary),
-        None => out,
-    }
+    out
 }
 
 /// The name accepted for a voice's label, or the text unchanged.
@@ -143,13 +141,29 @@ fn rename_labels(text: String, summary: &Summary) -> String {
         return text;
     };
     let mut body = body.to_owned();
-    // "Unknown 12" before "Unknown 1"
-    let mut names: Vec<(&String, &String)> = summary.names.iter().collect();
-    names.sort_by_key(|(label, _)| Reverse(label.len()));
-    for (label, name) in names {
-        body = body.replace(label, name);
+    for (label, name) in &summary.names {
+        body = replace_label(&body, label, name);
     }
     format!("{front}---\n\n{body}")
+}
+
+/// Replaces `label` with `name`, except where a digit follows: "Unknown 1" is
+/// not the start of "Unknown 12", which is another voice.
+fn replace_label(text: &str, label: &str, name: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find(label) {
+        let after = &rest[at + label.len()..];
+        out.push_str(&rest[..at]);
+        out.push_str(if after.starts_with(|c: char| c.is_ascii_digit()) {
+            label
+        } else {
+            name
+        });
+        rest = after;
+    }
+    out.push_str(rest);
+    out
 }
 
 /// A heading and a list; nothing at all if the list is empty.
@@ -255,6 +269,26 @@ mod tests {
              **Tom Reed** (00:18): It still works.\n\n**Unknown 2** (00:24): For me too.\n\n\
              **Priya Shah** (1:01:40): Thanks, Tom.\n"
         );
+    }
+
+    /// Only whole labels are renamed, and only in what Gemini wrote.
+    #[test]
+    fn labels_are_renamed_whole() {
+        let mut transcript = transcript();
+        transcript.lines[0].text = "Is that Unknown 1 again?".to_owned();
+        transcript.lines[2].speaker = "Unknown 10".to_owned();
+        let summary = Summary {
+            names: BTreeMap::from([("Unknown 1".to_owned(), "Tom Reed".to_owned())]),
+            summary: "Unknown 10 asked and Unknown 1 answered.".to_owned(),
+            ..Summary::default()
+        };
+        let text = render(&meta(), &transcript, Some((&summary, "gemini-4-argon")));
+        assert!(text.contains("Unknown 10 asked and Tom Reed answered."), "{text}");
+        assert!(
+            text.contains("**Priya Shah** (00:12): Is that Unknown 1 again?"),
+            "{text}"
+        );
+        assert!(text.contains("**Unknown 10** (00:24)"), "{text}");
     }
 
     #[test]

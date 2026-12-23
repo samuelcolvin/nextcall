@@ -20,13 +20,16 @@ use crate::config::Config;
 use crate::models;
 use crate::sessions::WINDOWS_FILE;
 use crate::speakers::{self, Program, Timeline, read_log};
+#[cfg(test)]
+use crate::stt::MAX_WINDOW;
 use crate::stt::mel::SAMPLE_RATE;
 use crate::stt::{Transcriber, language_token};
 
 /// Turns of one voice closer than this are joined, in seconds.
 const JOIN_GAP: f64 = 1.0;
-/// Longest turn made by joining. Longer speech is cut when transcribed.
-const MAX_JOINED: f64 = 25.0;
+/// Longest turn made by joining. With [`PADDING`] at both ends it still fits in
+/// [`MAX_WINDOW`], so it is transcribed in one piece. Longer speech is cut.
+const MAX_JOINED: f64 = 24.5;
 /// Added at both ends of a turn, where neighbours allow, so no word is clipped.
 const PADDING: f64 = 0.15;
 /// Turns shorter than this are coughs and clicks.
@@ -342,6 +345,17 @@ mod tests {
         close(tidied[1].start, 4.05);
         close(tidied[1].end, 6.15);
         close(tidied[2].end, 10.0);
+    }
+
+    /// A turn joined up to the limit and then padded is still one window for
+    /// the speech model, which would otherwise cut it in two.
+    #[test]
+    fn joined_turns_fit_one_window() {
+        let joined = tidy(vec![turn("a", 5.0, 17.0), turn("a", 17.5, 29.5)], 100.0);
+        assert_eq!(joined.len(), 1);
+        assert!((joined[0].end - joined[0].start) * SAMPLE_RATE as f64 <= MAX_WINDOW as f64);
+        // half a second more and the two stay apart
+        assert_eq!(tidy(vec![turn("a", 5.0, 17.0), turn("a", 17.5, 30.0)], 100.0).len(), 2);
     }
 
     #[test]
