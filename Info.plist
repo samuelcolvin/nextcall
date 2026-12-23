@@ -22,6 +22,11 @@
     <!-- Agent app: no Dock icon, menu bar only. -->
     <key>LSUIElement</key>
     <true/>
+    <!-- Shown in the permission prompts for recording calls. -->
+    <key>NSMicrophoneUsageDescription</key>
+    <string>Nextcall records your side of calls to transcribe them on this Mac.</string>
+    <key>NSAudioCaptureUsageDescription</key>
+    <string>Nextcall records the other side of calls to transcribe them on this Mac.</string>
     <key>NSHighResolutionCapable</key>
     <true/>
 </dict>

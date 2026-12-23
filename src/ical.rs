@@ -18,8 +18,15 @@ use tracing::{info, warn};
 #[derive(Debug, Clone, PartialEq)]
 pub struct NextEvent {
     pub start_time: DateTime<Utc>,
+    /// Scheduled end; [`DEFAULT_DURATION`] after the start if the feed gives none.
+    pub end_time: DateTime<Utc>,
     pub summary: String,
     pub video_link: String,
+    /// Names of the people invited, without rooms and those who declined.
+    pub attendees: Vec<String>,
+    /// Starts on a date rather than at a time. These still alert (at midnight
+    /// UTC) but are left out of the menu's list of calls.
+    pub all_day: bool,
 }
 
 /// What the rest of the app needs from the calendar right now.
@@ -88,6 +95,16 @@ const LOOKBACK_MINUTES: i64 = 60;
 /// How many upcoming occurrences of a recurring event to consider. 2 covers
 /// the "one in progress + the next one upcoming" case (e.g. a daily standup).
 const RECURRING_OCCURRENCE_LIMIT: u16 = 2;
+
+/// Every occurrence within this long is kept as well, however many there are,
+/// so the menu can list all of today's repeats of an event.
+const TODAY_WINDOW: TimeDelta = TimeDelta::hours(25);
+
+/// Cap on occurrences within [`TODAY_WINDOW`], in case of a minutely rule.
+const TODAY_OCCURRENCE_LIMIT: u16 = 100;
+
+/// Length assumed for an event with no end time.
+const DEFAULT_DURATION: TimeDelta = TimeDelta::minutes(30);
 
 /// Cache TTL while `next_call` starts (or started) within 10 minutes: refetch
 /// often enough to catch a meeting moved or cancelled at the last minute.
@@ -160,6 +177,12 @@ impl CalendarFeed {
         }
     }
 
+    /// Every cached call from roughly an hour ago onwards, in no particular
+    /// order, for the menu's list and for matching a call to its event.
+    pub fn events(&self) -> &[NextEvent] {
+        &self.candidates
+    }
+
     /// Pure window selection: `next_call` is the earliest candidate that is
     /// upcoming or started within the last [`NEXT_MAX_AGE_MINUTES`].
     pub fn cal(&self, now: DateTime<Utc>) -> Cal {
@@ -192,7 +215,7 @@ fn fetch_candidates(url: &str, now: DateTime<Utc>) -> Result<Vec<NextEvent>, Cal
 }
 
 /// Parses raw iCal bytes into candidate occurrences: every event occurrence
-/// with a video link from `now - 60min` onward (RRULE-expanded, with
+/// with a video link from `now - 60min` onward or still going (RRULE-expanded, with
 /// overridden and cancelled instances removed). No window selection here -
 /// that happens per tick in [`CalendarFeed::cal`].
 fn parse_candidates(content: &[u8], now: DateTime<Utc>) -> Result<Vec<NextEvent>, CalendarError> {
@@ -230,15 +253,20 @@ fn parse_candidates(content: &[u8], now: DateTime<Utc>) -> Result<Vec<NextEvent>
         let Some(video_link) = get_video_link(event) else {
             continue;
         };
-        for start_time in occurrences(event, now, &overridden) {
-            // positive = the occurrence started that long ago
-            if now.signed_duration_since(start_time).num_minutes() > LOOKBACK_MINUTES {
+        let duration = event_duration(event);
+        // keep a long call for as long as it runs
+        let lookback = duration.max(TimeDelta::minutes(LOOKBACK_MINUTES));
+        for start_time in occurrences(event, now - lookback, now, &overridden) {
+            if start_time < now - lookback {
                 continue;
             }
             candidates.push(NextEvent {
                 start_time,
+                end_time: start_time + duration,
                 summary: get_event_summary(event).unwrap_or_else(|| "Unknown".to_string()),
                 video_link: video_link.clone(),
+                attendees: attendees(event),
+                all_day: is_all_day(event),
             });
         }
     }
@@ -246,10 +274,11 @@ fn parse_candidates(content: &[u8], now: DateTime<Utc>) -> Result<Vec<NextEvent>
 }
 
 /// The concrete start times of an event that could matter now: the single
-/// DTSTART for a one-off event, or the expanded occurrences (from an hour ago
-/// onwards) of a recurring one.
+/// DTSTART for a one-off event, or the expanded occurrences from `since`
+/// onwards of a recurring one.
 fn occurrences(
     event: &IcalEvent,
+    since: DateTime<Utc>,
     now: DateTime<Utc>,
     overridden: &HashMap<String, Vec<DateTime<Utc>>>,
 ) -> Vec<DateTime<Utc>> {
@@ -259,16 +288,17 @@ fn occurrences(
     let superseded = get_property(event, "UID")
         .and_then(|uid| overridden.get(&uid).cloned())
         .unwrap_or_default();
-    expand_rrule(event, now)
+    expand_rrule(event, since, now)
         .into_iter()
         .filter(|start| !superseded.contains(start))
         .collect()
 }
 
-/// Expands a recurring event's rule to concrete occurrences from an hour ago
-/// onwards, limited to [`RECURRING_OCCURRENCE_LIMIT`]. EXDATEs are honoured
-/// by the `rrule` crate; returns empty (with a warning) on unparsable rules.
-fn expand_rrule(event: &IcalEvent, now: DateTime<Utc>) -> Vec<DateTime<Utc>> {
+/// Expands a recurring event's rule to concrete occurrences from `since`
+/// onwards: all within [`TODAY_WINDOW`], and at least the next
+/// [`RECURRING_OCCURRENCE_LIMIT`]. EXDATEs are honoured by the `rrule` crate;
+/// returns empty (with a warning) on unparsable rules.
+fn expand_rrule(event: &IcalEvent, since: DateTime<Utc>, now: DateTime<Utc>) -> Vec<DateTime<Utc>> {
     // The rrule crate parses raw iCalendar lines, so reconstruct the
     // recurrence-related lines of this event.
     let source = event
@@ -287,9 +317,13 @@ fn expand_rrule(event: &IcalEvent, now: DateTime<Utc>) -> Vec<DateTime<Utc>> {
         }
     };
 
-    let window_start = (now - TimeDelta::minutes(LOOKBACK_MINUTES)).with_timezone(&rrule::Tz::UTC);
-    let result = rrule_set.after(window_start).all(RECURRING_OCCURRENCE_LIMIT);
-    result.dates.into_iter().map(|d| d.with_timezone(&Utc)).collect()
+    let rrule_set = rrule_set.after(since.with_timezone(&rrule::Tz::UTC));
+    let mut dates = rrule_set.clone().all(RECURRING_OCCURRENCE_LIMIT).dates;
+    let window_end = (now + TODAY_WINDOW).with_timezone(&rrule::Tz::UTC);
+    dates.extend(rrule_set.before(window_end).all(TODAY_OCCURRENCE_LIMIT).dates);
+    dates.sort_unstable();
+    dates.dedup();
+    dates.into_iter().map(|d| d.with_timezone(&Utc)).collect()
 }
 
 /// Reconstructs a property's raw iCalendar line (`NAME;PARAM=VAL:VALUE`); the
@@ -312,6 +346,85 @@ fn property_line(prop: &Property) -> String {
 /// The event's literal start time (DTSTART), ignoring any recurrence rule.
 fn extract_datetime(event: &IcalEvent) -> Option<DateTime<Utc>> {
     extract_datetime_property(event, "DTSTART")
+}
+
+/// How long the event lasts, from DTEND or DURATION; [`DEFAULT_DURATION`] if
+/// neither is there or they make no sense.
+fn event_duration(event: &IcalEvent) -> TimeDelta {
+    let from_end = || {
+        let end = extract_datetime_property(event, "DTEND")?;
+        Some(end - extract_datetime(event)?)
+    };
+    from_end()
+        .or_else(|| parse_duration(&get_property(event, "DURATION")?))
+        .filter(|duration| *duration > TimeDelta::zero())
+        .unwrap_or(DEFAULT_DURATION)
+}
+
+/// Parses an RFC 5545 duration such as `PT1H30M`, `P1D` or `P2W`.
+fn parse_duration(value: &str) -> Option<TimeDelta> {
+    let mut total = TimeDelta::zero();
+    let mut number = String::new();
+    for c in value.trim_start_matches('+').strip_prefix('P')?.chars() {
+        let unit = match c {
+            '0'..='9' => {
+                number.push(c);
+                continue;
+            }
+            'T' => continue,
+            'W' => TimeDelta::weeks(1),
+            'D' => TimeDelta::days(1),
+            'H' => TimeDelta::hours(1),
+            'M' => TimeDelta::minutes(1),
+            'S' => TimeDelta::seconds(1),
+            _ => return None,
+        };
+        total += unit * number.parse().ok()?;
+        number.clear();
+    }
+    Some(total)
+}
+
+/// True if DTSTART is a date with no time.
+fn is_all_day(event: &IcalEvent) -> bool {
+    get_property(event, "DTSTART").is_some_and(|value| !value.contains('T'))
+}
+
+/// Names of the people invited to the event, skipping rooms and anyone who declined.
+fn attendees(event: &IcalEvent) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    for prop in event.properties.iter().filter(|p| p.name == "ATTENDEE") {
+        let param = |name: &str| {
+            let (_, values) = prop.params.iter().flatten().find(|(key, _)| key == name)?;
+            values.first().map(String::as_str)
+        };
+        if param("PARTSTAT") == Some("DECLINED") || matches!(param("CUTYPE"), Some("RESOURCE" | "ROOM")) {
+            continue;
+        }
+        let email = prop.value.as_deref().unwrap_or_default();
+        let email = email.strip_prefix("mailto:").unwrap_or(email);
+        // Google puts the address in CN when it knows no name
+        let name = match param("CN").map(|cn| cn.trim_matches('"').trim()) {
+            Some(cn) if !cn.is_empty() && !cn.contains('@') => cn.to_owned(),
+            _ => name_from_email(email),
+        };
+        if !name.is_empty() && !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    names
+}
+
+/// A readable name from an address: "priya.shah@example.com" → "Priya Shah".
+fn name_from_email(email: &str) -> String {
+    let local = email.split(['@', '+']).next().unwrap_or_default();
+    let words = local.split(['.', '_', '-']).filter(|word| !word.is_empty());
+    let capitalised = words.map(|word| {
+        let mut chars = word.chars();
+        let first = chars.next().map(char::to_uppercase).into_iter().flatten();
+        first.chain(chars).collect::<String>()
+    });
+    capitalised.collect::<Vec<_>>().join(" ")
 }
 
 /// Parses a datetime property (DTSTART, RECURRENCE-ID, ...) into UTC,
@@ -581,5 +694,74 @@ mod tests {
             "BEGIN:VEVENT\nDTSTART:20260709T085700Z\nSUMMARY:eleven\n{LINK}END:VEVENT\n"
         ));
         assert!(cal.next_call.is_none());
+    }
+
+    /// All candidates of a feed, sorted by start.
+    fn candidates(events: &str) -> Vec<NextEvent> {
+        let mut all = parse_candidates(feed(events).as_bytes(), now()).unwrap();
+        all.sort_by_key(|e| e.start_time);
+        all
+    }
+
+    #[test]
+    fn end_times() {
+        let event = |end: &str| {
+            let events = format!("BEGIN:VEVENT\nDTSTART:20260709T100000Z\n{end}SUMMARY:x\n{LINK}END:VEVENT\n");
+            candidates(&events)[0].end_time
+        };
+        assert_eq!(event("DTEND:20260709T104500Z\n"), utc(2026, 7, 9, 10, 45));
+        assert_eq!(event("DURATION:PT1H30M\n"), utc(2026, 7, 9, 11, 30));
+        // missing, or before the start: assume half an hour
+        assert_eq!(event(""), utc(2026, 7, 9, 10, 30));
+        assert_eq!(event("DTEND:20260709T090000Z\n"), utc(2026, 7, 9, 10, 30));
+        assert_eq!(parse_duration("P1DT2H"), Some(TimeDelta::hours(26)));
+        assert_eq!(parse_duration("nonsense"), None);
+    }
+
+    /// A call that started 3 hours ago is kept while it runs, but never alerts.
+    #[test]
+    fn long_call_kept_until_it_ends() {
+        let events = |end: &str| {
+            format!(
+                "BEGIN:VEVENT\nDTSTART:20260709T060000Z\nDTEND:{end}\nRRULE:FREQ=WEEKLY\nSUMMARY:x\nUID:l@x\n{LINK}END:VEVENT\n"
+            )
+        };
+        assert_eq!(
+            candidates(&events("20260709T100000Z"))[0].start_time,
+            utc(2026, 7, 9, 6, 0)
+        );
+        assert!(parse(&events("20260709T100000Z")).next_call.unwrap().start_time > now());
+        assert_eq!(
+            candidates(&events("20260709T070000Z"))[0].start_time,
+            utc(2026, 7, 16, 6, 0)
+        );
+    }
+
+    /// An hourly event lists every repeat for the next day, not just two.
+    #[test]
+    fn all_of_todays_repeats() {
+        let events = format!(
+            "BEGIN:VEVENT\nDTSTART:20260701T093000Z\nDTEND:20260701T094500Z\nRRULE:FREQ=HOURLY\nSUMMARY:x\nUID:h@x\n{LINK}END:VEVENT\n"
+        );
+        let starts: Vec<_> = candidates(&events).iter().map(|e| e.start_time).collect();
+        assert_eq!(starts.first(), Some(&utc(2026, 7, 9, 8, 30)));
+        assert_eq!(starts.last(), Some(&utc(2026, 7, 10, 9, 30)));
+        assert_eq!(starts.len(), 26);
+    }
+
+    #[test]
+    fn attendee_names() {
+        let events = format!(
+            "BEGIN:VEVENT\nDTSTART:20260709T100000Z\nSUMMARY:x\n{LINK}\
+             ATTENDEE;CUTYPE=INDIVIDUAL;PARTSTAT=ACCEPTED;CN=Ana Ruiz:mailto:ana@example.com\n\
+             ATTENDEE;PARTSTAT=ACCEPTED;CN=priya.shah@example.com:mailto:priya.shah@example.com\n\
+             ATTENDEE;PARTSTAT=DECLINED;CN=Tom Reed:mailto:tom@example.com\n\
+             ATTENDEE;CUTYPE=RESOURCE;CN=Big Room:mailto:room@example.com\nEND:VEVENT\n"
+        );
+        let event = &candidates(&events)[0];
+        assert_eq!(event.attendees, ["Ana Ruiz", "Priya Shah"]);
+        assert!(!event.all_day);
+        let all_day = format!("BEGIN:VEVENT\nDTSTART;VALUE=DATE:20260710\nSUMMARY:x\n{LINK}END:VEVENT\n");
+        assert!(candidates(&all_day)[0].all_day);
     }
 }

@@ -1,8 +1,10 @@
 // Microphone-activity detection via the CoreAudio hardware C API.
 //
-// Exposed to Rust as microphone_is_active() (declared in src/activity.rs).
+// Exposed to Rust as microphone_is_active() and microphone_apps() (declared in
+// src/activity.rs).
 // Complements camera detection: audio-only calls never turn the camera on.
 #import <CoreAudio/CoreAudio.h>
+#import <Foundation/Foundation.h>
 #include <stdbool.h>
 #include <stdlib.h>
 #include <unistd.h>
@@ -91,6 +93,51 @@ static bool any_input_device_running(void) {
     free(devices);
     return active;
 }
+
+// Returns the processes capturing audio, ourselves excluded, as a JSON array of
+// {"bundle": "us.zoom.xos", "device": 123}, where `device` is the CoreAudio ID of
+// the microphone in use (0 if unknown). A browser shows up as its helper
+// process. NULL before macOS 14.2. Release with native_free().
+char *microphone_apps(void) {
+    if (@available(macOS 14.2, *)) {
+        @autoreleasepool {
+            NSMutableArray *apps = [NSMutableArray array];
+            UInt32 count = 0;
+            AudioObjectID *processes =
+                copy_array_property(kAudioObjectSystemObject, kAudioHardwarePropertyProcessObjectList,
+                                    kAudioObjectPropertyScopeGlobal, sizeof(AudioObjectID), &count);
+            for (UInt32 i = 0; processes != NULL && i < count; i++) {
+                AudioObjectID process = processes[i];
+                AudioObjectPropertyScope global = kAudioObjectPropertyScopeGlobal;
+                if ((pid_t)get_u32_property(process, kAudioProcessPropertyPID, global, 0) == getpid() ||
+                    get_u32_property(process, kAudioProcessPropertyIsRunningInput, global, 0) == 0) {
+                    continue;
+                }
+                AudioObjectPropertyAddress address = {kAudioProcessPropertyBundleID, global,
+                                                      kAudioObjectPropertyElementMain};
+                CFStringRef bundle = NULL;
+                UInt32 size = sizeof(bundle);
+                if (AudioObjectGetPropertyData(process, &address, 0, NULL, &size, &bundle) != noErr || bundle == NULL) {
+                    continue;
+                }
+                UInt32 deviceCount = 0;
+                AudioObjectID *devices =
+                    copy_array_property(process, kAudioProcessPropertyDevices, kAudioObjectPropertyScopeInput,
+                                        sizeof(AudioObjectID), &deviceCount);
+                AudioObjectID device = devices != NULL && deviceCount > 0 ? devices[0] : 0;
+                free(devices);
+                [apps addObject:@{@"bundle" : CFBridgingRelease(bundle), @"device" : @(device)}];
+            }
+            free(processes);
+            NSData *json = [NSJSONSerialization dataWithJSONObject:apps options:0 error:nil];
+            return strndup(json.bytes, json.length);
+        }
+    }
+    return NULL;
+}
+
+// Releases a string returned by the functions in src/native.
+void native_free(char *string) { free(string); }
 
 // Returns true if the microphone is being captured by some process, i.e. a
 // call (possibly audio-only) is likely live.

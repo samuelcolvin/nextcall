@@ -36,8 +36,15 @@ sed -e "s|<string>com.nextcall.app</string>|<string>$BUNDLE_ID</string>|" \
     -e "s|<string>Nextcall</string>|<string>$BUNDLE_DISPLAY</string>|" \
     Info.plist > "$APP_NAME/Contents/Info.plist"
 
-# Ad-hoc signature with a stable bundle ID so the notification permission
-# grant survives rebuilds.
-codesign --force --deep --sign - "$APP_NAME"
+# Sign with the certificate from `make signing-cert` if there is one. macOS ties
+# the recording and Accessibility permissions to it, so they survive rebuilds.
+# No -v: it would hide the certificate, as nothing vouches for it.
+IDENTITY=$(security find-identity -p codesigning | awk '/"Nextcall Local Signing"/ {print $2; exit}')
+if [ -z "$IDENTITY" ]; then
+    echo "warning: no signing certificate, so macOS will forget the permissions for"
+    echo "         recording calls on every build. Run 'make signing-cert' once."
+    IDENTITY="-" # ad-hoc: only the notification permission survives
+fi
+codesign --force --deep --sign "$IDENTITY" "$APP_NAME"
 
 echo "Built $APP_NAME ($BUNDLE_ID)"
